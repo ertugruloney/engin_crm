@@ -18,6 +18,7 @@ from .auth_views import (
     take_land_deposit,
     sales_leaderboard,
     users_view,
+    delete_user,
 )
 from .notification_views import (
     notification_counts,
@@ -34,6 +35,7 @@ router.register(r'customers', CustomerViewSet, basename='customer')
 
 urlpatterns = [
     path('users/', users_view),
+    path('users/<int:user_id>/', delete_user),
     path('audit-logs/', audit_logs),
     path('audit-logs/summary/', audit_log_summary),
     path('audit-logs/calendar/', audit_logs_calendar),

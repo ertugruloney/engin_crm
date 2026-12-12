@@ -7,7 +7,6 @@ import { ownershipLabels, statusColors, statusLabels, parcelLabel } from '../typ
 import type { LandStatus, OwnershipType } from '../types';
 import RepresentativeLandDetails from './RepresentativeLandDetails';
 import ReserveLandModal from './ReserveLandModal';
-import type { ReserveLandMode } from './ReserveLandModal';
 import CenterDistancesInline from './CenterDistancesInline';
 
 interface SearchFields {
@@ -58,7 +57,7 @@ export default function AvailableLandsPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileFiltersOpen, submittedSearch]);
   const [selectedLand, setSelectedLand] = useState<RepresentativeLand | null>(null);
-  const [landToReserve, setLandToReserve] = useState<{ land: RepresentativeLand; mode: ReserveLandMode } | null>(null);
+  const [landToReserve, setLandToReserve] = useState<RepresentativeLand | null>(null);
   const { data: lands = [], isLoading, isError, error } = useQuery({
     queryKey: ['representativeLands'],
     queryFn: getRepresentativeLands,
@@ -72,6 +71,10 @@ export default function AvailableLandsPage() {
     queryKey: ['representativeSettings'],
     queryFn: getRepresentativeSettings,
   });
+
+  const onlyAvailable = representativeSettings?.read_only === true;
+  // Arsa bu arada listeden düştüyse (ör. rezerve edildi ve çağrı merkezi artık göremiyor) ayrıntısı kapanır.
+  const openedLand = selectedLand && lands.find(item => item.id === selectedLand.id);
 
   const districts = uniqueSorted(
     lands.filter(land => !search.il || land.il === search.il).map(land => land.ilce),
@@ -107,9 +110,9 @@ export default function AvailableLandsPage() {
     <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-col">
       <div className={`${submittedSearch ? 'mb-4 md:mb-6' : 'mb-6'} flex shrink-0 items-start justify-between gap-3`}>
         <div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-800">Arsalar</h1>
+          <h1 className="text-3xl font-bold tracking-tight text-slate-800">{onlyAvailable ? 'Satışa uygun arsalar' : 'Arsalar'}</h1>
           <p className={`mt-1 text-slate-500 ${submittedSearch ? 'hidden md:block' : ''}`}>
-            İl, ilçe, mahalle, ada/parsel ve durum bilgileriyle arayın.
+            {onlyAvailable ? 'İl, ilçe, mahalle ve ada/parsel bilgileriyle arayın.' : 'İl, ilçe, mahalle, ada/parsel ve durum bilgileriyle arayın.'}
           </p>
         </div>
         {submittedSearch && (
@@ -179,7 +182,7 @@ export default function AvailableLandsPage() {
             </button>
           )}
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-7">
+        <div className={`grid gap-3 sm:grid-cols-2 ${onlyAvailable ? 'lg:grid-cols-6' : 'lg:grid-cols-7'}`}>
           <label className="text-xs font-medium text-slate-600">
             İl
             <select
@@ -231,22 +234,25 @@ export default function AvailableLandsPage() {
               className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-700 placeholder:text-slate-400"
             />
           </label>
-          <label className="text-xs font-medium text-slate-600">
-            Durum
-            <select
-              value={search.status}
-              onChange={event => setSearch(current => ({
-                ...current,
-                status: event.target.value as LandStatus | '',
-              }))}
-              className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700"
-            >
-              <option value="">Tüm durumlar</option>
-              {(Object.entries(statusLabels) as [LandStatus, string][]).map(([status, label]) => (
-                <option key={status} value={status}>{label}</option>
-              ))}
-            </select>
-          </label>
+          {/* Çağrı merkezine zaten yalnızca satışa uygun arsalar gelir. */}
+          {!onlyAvailable && (
+            <label className="text-xs font-medium text-slate-600">
+              Durum
+              <select
+                value={search.status}
+                onChange={event => setSearch(current => ({
+                  ...current,
+                  status: event.target.value as LandStatus | '',
+                }))}
+                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700"
+              >
+                <option value="">Tüm durumlar</option>
+                {(Object.entries(statusLabels) as [LandStatus, string][]).map(([status, label]) => (
+                  <option key={status} value={status}>{label}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="text-xs font-medium text-slate-600">
             Tapu tipi
             <select
@@ -372,25 +378,22 @@ export default function AvailableLandsPage() {
             <Search size={21} />
           </div>
           <p className="font-medium text-slate-700">Arama bilgilerini girin</p>
-          <p className="mt-1 text-sm text-slate-500">Eşleşen boş ve rezerve arsalar satır satır listelenecek.</p>
+          <p className="mt-1 text-sm text-slate-500">{onlyAvailable ? 'Eşleşen satışa uygun arsalar satır satır listelenecek.' : 'Eşleşen arsalar satır satır listelenecek.'}</p>
         </div>
       )}
 
-      {selectedLand && (
+      {openedLand && (
         <RepresentativeLandDetails
-          land={lands.find(item => item.id === selectedLand.id) ?? selectedLand}
+          land={openedLand}
           canViewReservationDetails={representativeSettings?.can_view_reservation_details ?? false}
           canAddNotes={representativeSettings?.can_add_notes ?? false}
-          readOnly={representativeSettings?.read_only === true}
+          readOnly={onlyAvailable}
           onClose={() => setSelectedLand(null)}
-          onReserve={(land, mode) => {
-            setSelectedLand(null);
-            setLandToReserve({ land, mode });
-          }}
+          onReserve={setLandToReserve}
         />
       )}
       {landToReserve && (
-        <ReserveLandModal land={landToReserve.land} mode={landToReserve.mode} onClose={() => setLandToReserve(null)} />
+        <ReserveLandModal land={landToReserve} onClose={() => setLandToReserve(null)} />
       )}
     </div>
   );

@@ -18,6 +18,25 @@ const SEGMENTS: { value: Segment; label: string; hint: string; dot: string; test
   { value: 'hot', label: 'İptal edilenler', hint: 'Rezervasyonu bozmuş, şu an süreci yok', dot: 'bg-rose-500', test: isHotLead },
 ];
 
+// Son işlem tarihine göre süzme; seçim adreste ?tarih=7gun gibi, elle seçilen tarihler ?baslangic / ?bitis olarak tutulur.
+type DateFilter = '' | 'bugun' | '7gun' | '30gun' | '90gun' | 'ozel';
+const DATE_FILTERS: { value: DateFilter; label: string; days?: number }[] = [
+  { value: '', label: 'Tüm tarihler' },
+  { value: 'bugun', label: 'Bugün', days: 1 },
+  { value: '7gun', label: 'Son 7 gün', days: 7 },
+  { value: '30gun', label: 'Son 30 gün', days: 30 },
+  { value: '90gun', label: 'Son 3 ay', days: 90 },
+  { value: 'ozel', label: 'Tarih seç…' },
+];
+
+const toLocalISODate = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+// Bugün dahil son N günün ilk günü.
+const firstDayOfLast = (days: number) => {
+  const today = new Date();
+  return toLocalISODate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - days + 1));
+};
+
 const CARD = 'rounded-2xl bg-white shadow-[0_4px_24px_rgba(15,35,95,0.06)] ring-1 ring-slate-100';
 const INPUT =
   'mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-100';
@@ -125,7 +144,10 @@ export default function CustomersPage({ isAdmin }: { isAdmin: boolean }) {
   const segmentParam = params.get('grup');
   const segment: Segment = SEGMENTS.some(item => item.value === segmentParam) ? (segmentParam as Segment) : 'all';
   const search = params.get('ara') ?? '';
-  const source = params.get('kaynak') ?? '';
+  const dateOption = DATE_FILTERS.find(item => item.value === params.get('tarih')) ?? DATE_FILTERS[0];
+  const isCustomDate = dateOption.value === 'ozel';
+  const dateFrom = isCustomDate ? params.get('baslangic') ?? '' : dateOption.days ? firstDayOfLast(dateOption.days) : '';
+  const dateTo = isCustomDate ? params.get('bitis') ?? '' : '';
   const [showNew, setShowNew] = useState(false);
 
   const updateParams = (patch: Record<string, string | null>) =>
@@ -164,18 +186,24 @@ export default function CustomersPage({ isAdmin }: { isAdmin: boolean }) {
   const visible = useMemo(() => {
     const query = normalize(search);
     const test = SEGMENTS.find(item => item.value === segment)!.test;
+    const matchesDate = (customer: Customer) => {
+      if (!dateFrom && !dateTo) return true;
+      if (!customer.last_activity_at) return false;
+      const day = toLocalISODate(new Date(customer.last_activity_at));
+      return (!dateFrom || day >= dateFrom) && (!dateTo || day <= dateTo);
+    };
     return customers
       .filter(
         customer =>
           test(customer) &&
-          (!source || customer.source === source) &&
+          matchesDate(customer) &&
           (!query ||
             normalize(customer.full_name).includes(query) ||
             customer.phone.replace(/\D/g, '').includes(query.replace(/\D/g, '') || '\u0000') ||
             customer.national_id.includes(query)),
       )
       .sort((a, b) => (b.last_activity_at ?? b.created_at).localeCompare(a.last_activity_at ?? a.created_at));
-  }, [customers, segment, search, source]);
+  }, [customers, segment, search, dateFrom, dateTo]);
 
   const exportCustomers = () => {
     const rows = visible.map(customer => ({
@@ -188,7 +216,7 @@ export default function CustomersPage({ isAdmin }: { isAdmin: boolean }) {
       'Devam eden': customer.active_count,
       'İptal ettiği': customer.cancelled_count,
       'Son bölge': [customer.last_il, customer.last_ilce].filter(Boolean).join(' / '),
-      'Son işlem': formatDate(customer.last_activity_at),
+      'Son işlem tarihi': formatDate(customer.last_activity_at),
       Notlar: customer.notes.startsWith('[DEMO]') ? '' : customer.notes,
     }));
     const workbook = xlsx.utils.book_new();
@@ -310,14 +338,27 @@ export default function CustomersPage({ isAdmin }: { isAdmin: boolean }) {
           </span>
         </label>
         <label className="text-xs font-medium text-slate-500">
-          Kaynak
-          <select value={source} onChange={event => updateParams({ kaynak: event.target.value || null })} className={INPUT}>
-            <option value="">Tüm kaynaklar</option>
-            {Object.entries(SOURCE_LABELS).map(([value, label]) => (
-              <option key={value} value={value}>{label}</option>
-            ))}
+          Son işlem tarihi
+          <select
+            value={dateOption.value}
+            onChange={event => updateParams({ tarih: event.target.value || null, baslangic: null, bitis: null })}
+            className={INPUT}
+          >
+            {DATE_FILTERS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
           </select>
         </label>
+        {isCustomDate && (
+          <>
+            <label className="text-xs font-medium text-slate-500">
+              Başlangıç
+              <input type="date" value={dateFrom} max={dateTo || undefined} onChange={event => updateParams({ baslangic: event.target.value || null })} className={INPUT} />
+            </label>
+            <label className="text-xs font-medium text-slate-500">
+              Bitiş
+              <input type="date" value={dateTo} min={dateFrom || undefined} onChange={event => updateParams({ bitis: event.target.value || null })} className={INPUT} />
+            </label>
+          </>
+        )}
       </div>
 
       <section className={`${CARD} overflow-hidden`}>
@@ -332,7 +373,7 @@ export default function CustomersPage({ isAdmin }: { isAdmin: boolean }) {
             <table className="w-full min-w-[760px] border-collapse text-sm">
               <thead>
                 <tr className="text-left text-xs font-semibold text-slate-500">
-                  {['Müşteri', 'Durum', 'Toplam alım', 'Son bölge', 'Son işlem', ''].map(label => (
+                  {['Müşteri', 'Durum', 'Toplam alım', 'Son bölge', 'Son işlem tarihi', ''].map(label => (
                     <th key={label} className="border-b border-slate-100 px-4 py-3">{label}</th>
                   ))}
                 </tr>
@@ -361,6 +402,10 @@ export default function CustomersPage({ isAdmin }: { isAdmin: boolean }) {
                             <p className="truncate text-xs text-slate-500">
                               {customer.phone || 'Telefon yok'}
                               {customer.source && ` · ${SOURCE_LABELS[customer.source]}`}
+                            </p>
+                            {/* Dar ekranda tarih sütunu sağda kalıp görünmediği için adın altında da gösterilir. */}
+                            <p className="truncate text-xs text-slate-500 lg:hidden">
+                              Son işlem: {formatDate(customer.last_activity_at)}
                             </p>
                           </div>
                         </div>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isAxiosError } from 'axios';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -11,6 +11,7 @@ import { downloadTitleDeedImage, getLandStatusUpdate, updateLandStatus } from '.
 import type { CancelDetail, CancelReason, LandStatusFiles, LandUpdate } from '../api';
 import { EMPTY_ID_IMAGES, IdImageFields, StoredIdImages, idImagesError, idImagesPayload } from './IdImageFields';
 import type { IdImages } from './IdImageFields';
+import { MONEY_INPUT_ERROR, parseMoneyInput } from '../moneyInput';
 import { CANCEL_REASON_TREE } from '../customerDisplay';
 import PhoneNumberInput from './PhoneNumberInput';
 import LandLocationCard from './LandLocationCard';
@@ -23,6 +24,8 @@ interface DrawerProps {
   onClose: () => void;
   embedded?: boolean;
   onHistoryClick?: () => void;
+  // Takip ekranından gelindiğinde sıradaki adımın (kapora ya da tapu) formu açık başlar.
+  openNextStep?: boolean;
 }
 
 const STAGES: LandStatus[] = ['BOS', 'REZERV', 'KAPORA_ALINDI', 'TAPU'];
@@ -254,16 +257,17 @@ function CancelLandDialog({
   );
 }
 
-export default function LandDrawer({ land, onClose, embedded = false, onHistoryClick }: DrawerProps) {
+export default function LandDrawer({ land, onClose, embedded = false, onHistoryClick, openNextStep = false }: DrawerProps) {
   const queryClient = useQueryClient();
   const [showReservationForm, setShowReservationForm] = useState(false);
-  const [showDepositForm, setShowDepositForm] = useState(false);
+  const [showDepositForm, setShowDepositForm] = useState(openNextStep && land?.status === 'REZERV');
   const [showCancelDialog, setShowCancelDialog] = useState(false);
-  const [showTitleDeedForm, setShowTitleDeedForm] = useState(false);
+  const [showTitleDeedForm, setShowTitleDeedForm] = useState(openNextStep && land?.status === 'KAPORA_ALINDI');
   const [showSalePriceForm, setShowSalePriceForm] = useState(false);
   const [titleDeedImage, setTitleDeedImage] = useState<File | null>(null);
   const [titleDeedDownloadError, setTitleDeedDownloadError] = useState<string | null>(null);
   const [depositAmount, setDepositAmount] = useState(land?.deposit_amount || '');
+  const [depositError, setDepositError] = useState<string | null>(null);
   const [idImages, setIdImages] = useState<IdImages>(EMPTY_ID_IMAGES);
   const [idImagesSubmitAttempted, setIdImagesSubmitAttempted] = useState(false);
   const [salePrice, setSalePrice] = useState(land?.sale_price || '');
@@ -315,19 +319,35 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
     setShowReservationForm(true);
   };
 
+  // Kapora formu kartın üst kısmında açılır; rezerv formundan geçişte görünür alana kaydırılır.
+  const depositSectionRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (showDepositForm) depositSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [showDepositForm]);
+  const titleDeedFormRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (openNextStep) titleDeedFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [openNextStep]);
+
   if (!land) return null;
 
   const currentStageIndex = STAGES.indexOf(land.status);
   const isTitleDeedStage = land.status === 'TAPU';
   const isDepositStage = land.status === 'KAPORA_ALINDI';
   const isReservationFormRequired = land.status === 'BOS';
-  const downPaymentInvalid = downPayment !== '' && !(Number(downPayment) >= 0);
-  const remainingPriceCents = installmentBalanceCents(salePrice, land.deposit_amount, installmentEnabled ? downPayment : '');
+  // Tutar alanları yazıldığı gibi tutulur; hesap ve kayıtta okunmuş değerleri kullanılır ("250.000" = 250 bin).
+  const salePriceValue = parseMoneyInput(salePrice);
+  const salePriceInvalid = salePrice !== '' && !salePriceValue;
+  const downPaymentValue = parseMoneyInput(downPayment);
+  const downPaymentInvalid = downPayment !== '' && !downPaymentValue && Number(downPayment.replace(',', '.')) !== 0;
+  const parsedInstallmentPlan = installmentPlan.map(item => ({ ...item, amount: parseMoneyInput(String(item.amount)) ?? '' }));
+  const remainingPriceCents = installmentBalanceCents(salePriceValue ?? '', land.deposit_amount, installmentEnabled ? downPaymentValue ?? '' : '');
   const installmentPlanIsBalanced =
     installmentEnabled
-    && installmentPlan.length > 0
-    && installmentPlan.every(item => item.due_date && Number(item.amount) > 0)
-    && sumInstallments(installmentPlan) === remainingPriceCents;
+    && !downPaymentInvalid
+    && parsedInstallmentPlan.length > 0
+    && parsedInstallmentPlan.every(item => item.due_date && item.amount)
+    && sumInstallments(parsedInstallmentPlan) === remainingPriceCents;
   const generateInstallments = () => {
     const generated = createInstallmentPlan(
       remainingPriceCents,
@@ -355,9 +375,6 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
           <label className="block text-sm font-medium text-slate-700">
             Peşinat (TL) <span className="font-normal text-slate-400">· kaporaya ek peşin ödeme, yoksa boş bırakın</span>
             <input
-              type="number"
-              min="0"
-              step="0.01"
               inputMode="decimal"
               value={downPayment}
               onChange={event => setDownPayment(event.target.value)}
@@ -365,6 +382,7 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
               aria-invalid={downPaymentInvalid}
               className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2"
             />
+            {downPaymentInvalid && <span className="mt-1 block text-xs text-red-600">{MONEY_INPUT_ERROR}</span>}
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className="text-sm font-medium text-slate-700">
@@ -392,9 +410,9 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
             </label>
           </div>
           <dl className="space-y-1 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-            <div className="flex justify-between gap-3"><dt>Satış bedeli</dt><dd>{formatCurrency(String(toCents(salePrice) / 100))}</dd></div>
+            <div className="flex justify-between gap-3"><dt>Satış bedeli</dt><dd>{formatCurrency(String(toCents(salePriceValue) / 100))}</dd></div>
             <div className="flex justify-between gap-3"><dt>− Kapora</dt><dd>{formatCurrency(String(toCents(land.deposit_amount) / 100))}</dd></div>
-            <div className="flex justify-between gap-3"><dt>− Peşinat</dt><dd>{formatCurrency(String(toCents(downPayment) / 100))}</dd></div>
+            <div className="flex justify-between gap-3"><dt>− Peşinat</dt><dd>{formatCurrency(String(toCents(downPaymentValue) / 100))}</dd></div>
             <div className={`flex justify-between gap-3 border-t border-slate-200 pt-1 font-semibold ${remainingPriceCents > 0 ? 'text-slate-800' : 'text-red-600'}`}>
               <dt>Taksitlere bölünecek</dt>
               <dd>{remainingPriceCents > 0 ? formatCurrency(String(remainingPriceCents / 100)) : 'Kapora + peşinat satış bedelinden küçük olmalı'}</dd>
@@ -403,7 +421,7 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
           <button
             type="button"
             onClick={generateInstallments}
-            disabled={!salePrice || Number(salePrice) <= 0 || downPaymentInvalid || !installmentCount || Number(installmentCount) < 1 || Number(installmentCount) > 360 || remainingPriceCents <= 0 || !firstInstallmentDate}
+            disabled={!salePriceValue || downPaymentInvalid || !installmentCount || Number(installmentCount) < 1 || Number(installmentCount) > 360 || remainingPriceCents <= 0 || !firstInstallmentDate}
             className="w-full rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {installmentPlan.length ? 'Taksitleri yeniden hesapla' : 'Taksit planı oluştur'}
@@ -427,11 +445,10 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                   <label className="text-xs text-slate-500">
                     Tutar (TL)
                     <input
-                      type="number"
                       required
-                      min="0.01"
-                      step="0.01"
+                      inputMode="decimal"
                       value={installment.amount}
+                      aria-invalid={!parsedInstallmentPlan[index].amount}
                       onChange={event => setInstallmentPlan(current => current.map((item, itemIndex) =>
                         itemIndex === index ? { ...item, amount: event.target.value } : item,
                       ))}
@@ -441,7 +458,7 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                 </div>
               ))}
               <p className={`text-xs font-medium ${installmentPlanIsBalanced ? 'text-emerald-700' : 'text-red-600'}`}>
-                Taksit toplamı: {formatCurrency(String(sumInstallments(installmentPlan) / 100))}
+                Taksit toplamı: {formatCurrency(String(sumInstallments(parsedInstallmentPlan) / 100))}
                 {installmentPlanIsBalanced
                   ? ' · Kalan satış bedeliyle eşleşiyor'
                   : ' · Toplam, kapora ve peşinat düşülmüş tutara eşit olmalı; "Taksitleri yeniden hesapla"ya basın'}
@@ -464,7 +481,8 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
     mutation.mutate({ id: land.id, update }, {
       onSuccess: () => {
         setShowReservationForm(false);
-        onClose();
+        // Yeni rezervde karttan çıkmadan doğrudan kapora adımına geçilir; düzenlemede kart açık kalır.
+        if (isReservationFormRequired) openDepositForm();
       },
     });
   };
@@ -472,17 +490,20 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
   const idImagesRequired = land.status === 'BOS' || land.status === 'REZERV';
   const openDepositForm = () => {
     setDepositAmount(land.deposit_amount || '');
+    setDepositError(null);
     setIdImages(EMPTY_ID_IMAGES);
     setIdImagesSubmitAttempted(false);
     setShowDepositForm(true);
   };
   const saveDeposit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const amount = parseMoneyInput(depositAmount);
+    setDepositError(amount ? null : MONEY_INPUT_ERROR);
     setIdImagesSubmitAttempted(true);
-    if (idImagesError(idImages, idImagesRequired)) return;
+    if (!amount || idImagesError(idImages, idImagesRequired)) return;
     mutation.mutate({
       id: land.id,
-      update: { status: 'KAPORA_ALINDI', deposit_amount: depositAmount },
+      update: { status: 'KAPORA_ALINDI', deposit_amount: amount },
       files: idImagesPayload(idImages),
     }, {
       onSuccess: () => setShowDepositForm(false),
@@ -494,16 +515,16 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
   };
   const saveTitleDeed = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!titleDeedImage) return;
+    if (!titleDeedImage || !salePriceValue) return;
     if (installmentEnabled && !installmentPlanIsBalanced) return;
     mutation.mutate(
       {
         id: land.id,
         update: {
           status: 'TAPU',
-          sale_price: salePrice,
-          installment_plan: installmentEnabled ? installmentPlan : [],
-          down_payment: installmentEnabled && downPayment !== '' ? downPayment : null,
+          sale_price: salePriceValue,
+          installment_plan: installmentEnabled ? parsedInstallmentPlan : [],
+          down_payment: installmentEnabled ? downPaymentValue : null,
         },
         files: { title_deed_image: titleDeedImage },
       },
@@ -519,15 +540,16 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
   };
   const saveSalePrice = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!salePriceValue) return;
     if (installmentEnabled && !installmentPlanIsBalanced) return;
     mutation.mutate(
       {
         id: land.id,
         update: {
           status: land.status,
-          sale_price: salePrice,
-          installment_plan: installmentEnabled ? installmentPlan : [],
-          down_payment: installmentEnabled && downPayment !== '' ? downPayment : null,
+          sale_price: salePriceValue,
+          installment_plan: installmentEnabled ? parsedInstallmentPlan : [],
+          down_payment: installmentEnabled ? downPaymentValue : null,
         },
       },
       { onSuccess: () => setShowSalePriceForm(false) },
@@ -702,19 +724,19 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                               </button>
                             )}
                             {isCurrent && STAGES[idx + 1] === 'TAPU' && showTitleDeedForm && (
-                              <form onSubmit={saveTitleDeed} className="mt-3 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                              <form ref={titleDeedFormRef} onSubmit={saveTitleDeed} className="mt-3 scroll-mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
                                 <label className="block text-sm font-medium text-slate-700">
                                   Satış bedeli (TL) <span className="text-red-600">(zorunlu)</span>
                                   <input
-                                    type="number"
                                     required
-                                    min="0.01"
-                                    step="0.01"
                                     inputMode="decimal"
                                     value={salePrice}
                                     onChange={event => setSalePrice(event.target.value)}
+                                    placeholder="ör. 1.500.000"
+                                    aria-invalid={salePriceInvalid}
                                     className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-700"
                                   />
+                                  {salePriceInvalid && <span className="mt-1 block text-xs text-red-600">{MONEY_INPUT_ERROR}</span>}
                                 </label>
                                 {renderInstallmentFields()}
                                 <label className="block text-sm font-medium text-slate-700">
@@ -748,7 +770,7 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                                   </button>
                                   <button
                                     type="submit"
-                                    disabled={mutation.isPending || !titleDeedImage || !salePrice || Number(salePrice) <= 0 || (installmentEnabled && !installmentPlanIsBalanced)}
+                                    disabled={mutation.isPending || !titleDeedImage || !salePriceValue || (installmentEnabled && !installmentPlanIsBalanced)}
                                     className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                                   >
                                     {mutation.isPending ? 'Kaydediliyor...' : 'Bilgileri Kaydet ve Tapuya Geç'}
@@ -787,7 +809,7 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                   </section>
                 )}
 
-                {(isDepositStage || showDepositForm) && <section className="mb-8">
+                {(isDepositStage || showDepositForm) && <section ref={depositSectionRef} className="mb-8">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-500">Kapora</h3>
                     {land.status === 'KAPORA_ALINDI' && !showDepositForm && (
@@ -805,15 +827,18 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                       <label className="block text-sm font-medium text-slate-700">
                         Kapora tutarı (TL)
                         <input
-                          type="number"
                           required
-                          min="0.01"
-                          step="0.01"
                           inputMode="decimal"
                           value={depositAmount}
-                          onChange={event => setDepositAmount(event.target.value)}
+                          onChange={event => {
+                            setDepositAmount(event.target.value);
+                            setDepositError(null);
+                          }}
+                          placeholder="ör. 25.000"
+                          aria-invalid={Boolean(depositError)}
                           className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-700"
                         />
+                        {depositError && <span className="mt-1 block text-xs text-red-600">{depositError}</span>}
                       </label>
                       <IdImageFields
                         value={idImages}
@@ -996,15 +1021,15 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                       <label className="block text-sm font-medium text-slate-700">
                         Satış bedeli (TL)
                         <input
-                          type="number"
                           required
-                          min="0.01"
-                          step="0.01"
                           inputMode="decimal"
                           value={salePrice}
                           onChange={event => setSalePrice(event.target.value)}
+                          placeholder="ör. 1.500.000"
+                          aria-invalid={salePriceInvalid}
                           className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-700"
                         />
+                        {salePriceInvalid && <span className="mt-1 block text-xs text-red-600">{MONEY_INPUT_ERROR}</span>}
                       </label>
                       {renderInstallmentFields()}
                       {mutation.isError && <p role="alert" className="text-sm text-red-600">Satış bedeli kaydedilemedi: {mutation.error.message}</p>}
@@ -1012,7 +1037,7 @@ export default function LandDrawer({ land, onClose, embedded = false, onHistoryC
                         <button type="button" onClick={() => setShowSalePriceForm(false)} className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-white">
                           Vazgeç
                         </button>
-                        <button type="submit" disabled={mutation.isPending || (installmentEnabled && !installmentPlanIsBalanced)} className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
+                        <button type="submit" disabled={mutation.isPending || !salePriceValue || (installmentEnabled && !installmentPlanIsBalanced)} className="flex-1 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
                           {mutation.isPending ? 'Kaydediliyor...' : 'Kaydet'}
                         </button>
                       </div>

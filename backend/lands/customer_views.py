@@ -7,7 +7,7 @@ from rest_framework.permissions import BasePermission, IsAdminUser
 
 from .audit import record_admin_action, record_user_action
 from .auth_views import is_sales_support
-from .models import CANCEL_REASON_TREE, Customer, CustomerLandRecord
+from .models import CANCEL_REASON_TREE, Customer, CustomerLandRecord, LandStatusHistory
 from .serializers import CustomerDetailSerializer, CustomerSerializer
 
 
@@ -27,13 +27,23 @@ class CustomerViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         latest = CustomerLandRecord.objects.filter(customer=OuterRef('pk')).order_by('-started_at', '-id')
         last_started = Max('land_records__started_at')
+        # Kapora gibi ara aşamalar kaydın başlangıç/bitiş tarihini değiştirmez; arsanın son aşama geçişi de sayılır.
+        last_transition = Subquery(
+            LandStatusHistory.objects.filter(land__customer=OuterRef('pk'))
+            .order_by('-transitioned_at')
+            .values('transitioned_at')[:1]
+        )
         return (
             Customer.objects.annotate(
                 purchased_count=Count('land_records', filter=Q(land_records__outcome='sold'), distinct=True),
                 purchased_total=Sum('land_records__sale_price', filter=Q(land_records__outcome='sold')),
                 active_count=Count('land_records', filter=Q(land_records__outcome='active'), distinct=True),
                 cancelled_count=Count('land_records', filter=Q(land_records__outcome='cancelled'), distinct=True),
-                last_activity_at=Greatest(last_started, Coalesce(Max('land_records__ended_at'), last_started)),
+                last_activity_at=Greatest(
+                    last_started,
+                    Coalesce(Max('land_records__ended_at'), last_started),
+                    Coalesce(last_transition, last_started),
+                ),
                 last_il=Subquery(latest.values('il')[:1]),
                 last_ilce=Subquery(latest.values('ilce')[:1]),
                 last_cancel_reason=Subquery(latest.filter(outcome='cancelled').values('cancel_reason')[:1]),

@@ -1,7 +1,7 @@
 """Satış özet raporunu PowerPoint (.pptx) ve PDF olarak üretir.
 
 Veri lands.report_summary.build_report_summary'den gelir; iki biçim de aynı bölümleri içerir:
-kapak, genel bakış, bölgeler, iller, müstakil/hisseli, hisseli parseller, satış temsilcileri, iptal nedenleri.
+kapak, genel bakış, bölgeler, iller, satış temsilcileri, iptal nedenleri.
 """
 import os
 from decimal import Decimal
@@ -215,7 +215,7 @@ def build_pptx(summary):
 
     # 2. Genel bakış
     slide = new_slide('Genel bakış', 'Seçili dönemdeki satış hareketleri ve bugünkü arsa durumu')
-    tile(slide, 0.5, 1.4, 2.95, 'Satılan arsa', totals['sales'], f"{totals['standalone_sales']} müstakil · {totals['shared_sales']} hisse", EMERALD)
+    tile(slide, 0.5, 1.4, 2.95, 'Satılan arsa', totals['sales'], 'Tapusu verilen arsalar', EMERALD)
     tile(slide, 3.6, 1.4, 2.95, 'Satış tutarı', short_money(totals['amount']), money(totals['amount']), VIOLET)
     tile(slide, 6.7, 1.4, 2.95, 'Kapora alınan', totals['deposits'], 'Ön ödemesi alınan arsalar', BLUE)
     tile(slide, 9.8, 1.4, 2.95, 'Rezerve edilen', totals['reservations'], 'Müşterinin ayırttığı arsalar', AMBER)
@@ -247,50 +247,14 @@ def build_pptx(summary):
     cities = summary['cities']
     table(
         slide, 0.5, 1.45, 12.3,
-        ['İl', 'Satılan', 'Müstakil', 'Hisse', 'Satış tutarı', 'Kapora', 'Rezerv', 'Toplam arsa', 'Boşta'],
-        [[row['name'], row['sales'], row['standalone_sales'], row['shared_sales'], money(row['amount']), row['deposits'],
+        ['İl', 'Satılan', 'Satış tutarı', 'Kapora', 'Rezerv', 'Toplam arsa', 'Boşta'],
+        [[row['name'], row['sales'], money(row['amount']), row['deposits'],
           row['reservations'], row['lands'], row['available']] for row in cities],
-        col_widths=[2.6, 1.2, 1.2, 1.1, 2.4, 1.2, 1.2, 1.5, 1.1],
+        col_widths=[2.6, 1.2, 2.4, 1.2, 1.2, 1.5, 1.1],
         font_size=12,
     )
 
-    # 5. Müstakil / hisseli
-    slide = new_slide('Müstakil ve hisseli arsalar', 'Hisseli parseller paylara bölünür; her hisse ayrı arsa olarak satılır')
-    ownership = summary['ownership']
-    total_amount = sum((row['amount'] for row in ownership), Decimal('0'))
-    for index, row in enumerate(ownership):
-        share = f" · gelirin %{round(row['amount'] / total_amount * 100)}'i" if total_amount else ''
-        tile(
-            slide, 0.5 + index * 3.15, 1.4, 3.0, row['name'], short_money(row['amount']),
-            f"{row['sales']} satış{share}", SKY if row['type'] == 'MUSTAKIL' else VIOLET,
-        )
-    text_box(
-        slide, 0.5, 3.05, 6.1, 2.5,
-        [f"{row['name']}: toplam {row['lands']} {'hisse' if row['type'] == 'HISSELI' else 'arsa'}, "
-         f"{row['available']} boşta, {row['deposits']} kapora, {row['reservations']} rezerv" for row in ownership]
-        + [f"Hisseli parsel sayısı: {summary['shared_parcel_count']}"],
-        size=13, color='334155',
-    )
-    bar_chart(
-        slide, 6.8, 1.35, 6.0, 5.5, ['Satılan', 'Kapora', 'Rezerv', 'Boşta'],
-        [(row['name'], [row['sales'], row['deposits'], row['reservations'], row['available']], SKY if row['type'] == 'MUSTAKIL' else VIOLET)
-         for row in ownership],
-        horizontal=False, legend=True,
-    )
-
-    # 6. Hisseli parseller
-    slide = new_slide('Hisseli parseller', f"Satılan hisse oranına göre ilk 10 · toplam {summary['shared_parcel_count']} hisseli parsel (bugünkü durum)")
-    table(
-        slide, 0.5, 1.45, 12.3,
-        ['Parsel', 'Yer', 'Hisse', 'Satılan', 'Kapora', 'Rezerve', 'Boşta', 'Gelen para'],
-        [[parcel['parcel'], parcel['place'], parcel['total'], parcel['counts']['TAPU'], parcel['counts']['KAPORA_ALINDI'],
-          parcel['counts']['REZERV'], parcel['counts']['BOS'], money(parcel['amount'])] for parcel in summary['shared_parcels']],
-        col_widths=[2.4, 3.6, 0.9, 1.0, 1.0, 1.0, 0.9, 2.0],
-        font_size=12,
-        text_cols=2,
-    )
-
-    # 7. Satış temsilcileri
+    # 5. Satış temsilcileri
     slide = new_slide('Satış temsilcileri', 'Satış, kaporayı kim girerse girsin rezervi yapan temsilciye yazılır · ilk 10')
     people = summary['people']
     table(
@@ -303,7 +267,7 @@ def build_pptx(summary):
     if people:
         bar_chart(slide, 7.4, 1.35, 5.4, 5.5, [row['name'] for row in people], [('Satış tutarı', [row['amount'] for row in people], EMERALD)], money_axis=True)
 
-    # 8. İptal nedenleri
+    # 6. İptal nedenleri
     slide = new_slide('İptal nedenleri', 'Seçili dönemde boşa alınan rezerv/kaporaların nedenleri')
     cancellations = summary['cancellations']
     if cancellations:
@@ -364,7 +328,7 @@ def build_pdf(summary):
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import cm
-    from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     _register_fonts()
     color = lambda value: colors.HexColor(f'#{value}')  # noqa: E731
@@ -487,7 +451,7 @@ def build_pdf(summary):
 
     story += section('Genel bakış', 'Seçili dönemdeki satış hareketleri; arsa durumu bugünkü durumdur.')
     story.append(tiles([
-        ('Satılan arsa', totals['sales'], f"{totals['standalone_sales']} müstakil · {totals['shared_sales']} hisse", EMERALD),
+        ('Satılan arsa', totals['sales'], 'Tapusu verilen arsalar', EMERALD),
         ('Satış tutarı', short_money(totals['amount']), money(totals['amount']), VIOLET),
         ('Kapora alınan', totals['deposits'], 'Ön ödemesi alınan arsalar', BLUE),
         ('Rezerve edilen', totals['reservations'], 'Müşterinin ayırttığı arsalar', AMBER),
@@ -510,43 +474,19 @@ def build_pdf(summary):
     story += section('Bölgelere göre satış', 'Satış tutarına göre sıralı; toplam ve boşta sayıları bugünkü durumdur.')
     story.append(bar_chart([row['name'] for row in regions], [row['amount'] for row in regions], BLUE, money_values=True))
     story.append(data_table(
-        ['Bölge', 'Satış', 'Müstakil', 'Hisse', 'Tutar', 'Kapora', 'Rezerv', 'Toplam', 'Boşta'],
-        [[row['name'], row['sales'], row['standalone_sales'], row['shared_sales'], money(row['amount']), row['deposits'],
+        ['Bölge', 'Satış', 'Tutar', 'Kapora', 'Rezerv', 'Toplam', 'Boşta'],
+        [[row['name'], row['sales'], money(row['amount']), row['deposits'],
           row['reservations'], row['lands'], row['available']] for row in regions],
-        [5, 2, 2, 2, 4.2, 2, 2, 2, 2],
+        [5, 2, 4.2, 2, 2, 2, 2],
     ))
     story.append(PageBreak())
 
     story += section('En çok satış yapılan iller', 'İlk 10 il')
     story.append(data_table(
-        ['İl', 'Satış', 'Müstakil', 'Hisse', 'Tutar', 'Kapora', 'Rezerv', 'Toplam', 'Boşta'],
-        [[row['name'], row['sales'], row['standalone_sales'], row['shared_sales'], money(row['amount']), row['deposits'],
+        ['İl', 'Satış', 'Tutar', 'Kapora', 'Rezerv', 'Toplam', 'Boşta'],
+        [[row['name'], row['sales'], money(row['amount']), row['deposits'],
           row['reservations'], row['lands'], row['available']] for row in summary['cities']],
-        [5, 2, 2, 2, 4.2, 2, 2, 2, 2],
-    ))
-    story.append(Spacer(1, 0.8 * cm))
-
-    ownership = summary['ownership']
-    total_amount = sum((row['amount'] for row in ownership), Decimal('0'))
-    story.append(KeepTogether(
-        section('Müstakil ve hisseli arsalar', f"Hisseli parsel sayısı: {summary['shared_parcel_count']}")
-        + [data_table(
-            ['Tapu tipi', 'Satış', 'Tutar', 'Gelir payı', 'Kapora', 'Rezerv', 'Toplam', 'Boşta'],
-            [[row['name'], row['sales'], money(row['amount']),
-              f"%{round(row['amount'] / total_amount * 100)}" if total_amount else '—',
-              row['deposits'], row['reservations'], row['lands'], row['available']] for row in ownership],
-            [5, 2, 4.2, 2.5, 2, 2, 2, 2],
-        )]
-    ))
-    story.append(PageBreak())
-
-    story += section('Hisseli parseller', 'Satılan hisse oranına göre ilk 10 (bugünkü durum).')
-    story.append(data_table(
-        ['Parsel', 'Yer', 'Hisse', 'Satılan', 'Kapora', 'Rezerve', 'Boşta', 'Gelen para'],
-        [[parcel['parcel'], parcel['place'], parcel['total'], parcel['counts']['TAPU'], parcel['counts']['KAPORA_ALINDI'],
-          parcel['counts']['REZERV'], parcel['counts']['BOS'], money(parcel['amount'])] for parcel in summary['shared_parcels']],
-        [4.2, 7, 1.6, 1.8, 1.8, 1.8, 1.6, 3.6],
-        text_cols=2,
+        [5, 2, 4.2, 2, 2, 2, 2],
     ))
     story.append(PageBreak())
 

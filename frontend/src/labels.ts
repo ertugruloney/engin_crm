@@ -10,6 +10,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'customer.created': 'Müşteri oluşturuldu',
   'customer.updated': 'Müşteri bilgileri güncellendi',
   'user.created': 'Kullanıcı oluşturuldu',
+  'user.deleted': 'Kullanıcı silindi',
   'notification_settings.updated': 'Bildirim ayarları güncellendi',
   'finance_settings.updated': 'Aylık faiz oranı güncellendi',
   'settings.updated': 'Temsilci ayarı güncellendi',

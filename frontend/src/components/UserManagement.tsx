@@ -1,10 +1,17 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, UserPlus, Users } from 'lucide-react';
-import { createViewerUser, getNotificationCounts, getViewerUsers } from '../api';
+import { isAxiosError } from 'axios';
+import { Bell, Trash2, UserPlus, Users } from 'lucide-react';
+import { createViewerUser, deleteViewerUser, getNotificationCounts, getViewerUsers } from '../api';
 import type { UserRole } from '../api';
 import type { ViewerUser } from '../api';
 import UserNotificationPanel from './UserNotificationPanel';
+
+// Sunucunun açıklamasını (ör. "Bu kullanıcı adı zaten kullanılıyor.") gösterir.
+const errorText = (error: Error) =>
+  (isAxiosError<Record<string, unknown>>(error) && error.response?.data && typeof error.response.data === 'object'
+    ? Object.values(error.response.data).flat().filter(value => typeof value === 'string').join(' ')
+    : '') || error.message;
 
 export default function UserManagement() {
   const queryClient = useQueryClient();
@@ -24,6 +31,14 @@ export default function UserManagement() {
       setUsername('');
       setPassword('');
       setRole('sales_representative');
+      await queryClient.invalidateQueries({ queryKey: ['viewerUsers'] });
+    },
+  });
+  const [userToDelete, setUserToDelete] = useState<ViewerUser | null>(null);
+  const deleteMutation = useMutation({
+    mutationFn: deleteViewerUser,
+    onSuccess: async () => {
+      setUserToDelete(null);
       await queryClient.invalidateQueries({ queryKey: ['viewerUsers'] });
     },
   });
@@ -82,7 +97,7 @@ export default function UserManagement() {
         </div>
         {createMutation.isError && (
           <p role="alert" className="mt-3 text-sm text-red-600">
-            Kullanıcı oluşturulamadı: {createMutation.error.message}
+            Kullanıcı oluşturulamadı: {errorText(createMutation.error)}
           </p>
         )}
         {createMutation.isSuccess && (
@@ -108,14 +123,14 @@ export default function UserManagement() {
             {usersQuery.data.map(user => {
               const unreadCount = countsQuery.data?.by_user[String(user.id)] ?? 0;
               return (
-                <li key={user.id}>
+                <li key={user.id} className="flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => setSelectedUser(user)}
-                    className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-slate-50"
+                    className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2 py-3 text-left transition-colors hover:bg-slate-50"
                   >
-                    <span className="font-medium text-slate-700">{user.username}</span>
-                    <span className="flex items-center gap-2">
+                    <span className="truncate font-medium text-slate-700">{user.username}</span>
+                    <span className="flex shrink-0 items-center gap-2">
                       {unreadCount > 0 && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
                           <Bell size={12} />
@@ -133,12 +148,65 @@ export default function UserManagement() {
                       </span>
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    aria-label={`${user.username} kullanıcısını sil`}
+                    title="Kullanıcıyı sil"
+                    onClick={() => {
+                      deleteMutation.reset();
+                      setUserToDelete(user);
+                    }}
+                    className="shrink-0 rounded-lg p-2 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 size={18} />
+                  </button>
                 </li>
               );
             })}
           </ul>
         )}
       </section>
+
+      {userToDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          onMouseDown={event => {
+            if (event.target === event.currentTarget && !deleteMutation.isPending) setUserToDelete(null);
+          }}
+        >
+          <div role="alertdialog" aria-modal="true" aria-labelledby="delete-user-title" className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <h2 id="delete-user-title" className="break-words text-xl font-bold text-slate-900">
+              {userToDelete.username} silinsin mi?
+            </h2>
+            <p className="mt-2 text-sm text-slate-600">
+              Kullanıcı listeden kalkar ve bir daha giriş yapamaz. Yaptığı rezerv, kapora ve satışlar raporlarda kalır.
+              Bu işlem buradan geri alınamaz.
+            </p>
+            {deleteMutation.isError && (
+              <p role="alert" className="mt-3 text-sm text-red-600">Kullanıcı silinemedi: {errorText(deleteMutation.error)}</p>
+            )}
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                autoFocus
+                disabled={deleteMutation.isPending}
+                onClick={() => setUserToDelete(null)}
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate(userToDelete.id)}
+                className="flex-1 rounded-lg bg-red-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deleteMutation.isPending ? 'Siliniyor...' : 'Kullanıcıyı sil'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <UserNotificationPanel user={selectedUser} onClose={() => setSelectedUser(null)} />
     </div>

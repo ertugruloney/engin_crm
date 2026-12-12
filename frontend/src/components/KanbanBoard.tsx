@@ -36,10 +36,13 @@ const uniqueSorted = (values: string[]) =>
 
 export default function KanbanBoard({ isSalesSupport = false }: { isSalesSupport?: boolean }) {
   const [showCreateLand, setShowCreateLand] = useState(false);
-  const [filters, setFilters] = useState<LandFilters>(EMPTY_FILTERS);
   const [filterVisibility] = useState(loadFilterVisibility);
   const navigate = useNavigate();
   const location = useLocation();
+  // Takip ekranındaki "Yeni rezerv ekle" panoyu yalnızca satışa uygun arsalarla açar.
+  const [filters, setFilters] = useState<LandFilters>(() =>
+    location.state?.status === 'BOS' ? { ...EMPTY_FILTERS, status: 'BOS' } : EMPTY_FILTERS,
+  );
   const openLand = (land: Land) => navigate(`/land/${land.id}`, { state: { from: location.pathname } });
 
   const { data: lands = [], isLoading, isError, error } = useQuery({
@@ -245,24 +248,22 @@ export default function KanbanBoard({ isSalesSupport = false }: { isSalesSupport
               />
             </label>
           )}
-          {!isSalesSupport && (
-            <label className="text-xs font-medium text-slate-600">
-              Durum
-              <select
-                value={filters.status}
-                onChange={event => setFilters(current => ({
-                  ...current,
-                  status: event.target.value as LandStatus | '',
-                }))}
-                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
-              >
-                <option value="">Tüm durumlar</option>
-                {(Object.entries(statusLabels) as [LandStatus, string][]).map(([status, label]) => (
-                  <option key={status} value={status}>{label}</option>
-                ))}
-              </select>
-            </label>
-          )}
+          <label className="text-xs font-medium text-slate-600">
+            Durum
+            <select
+              value={filters.status}
+              onChange={event => setFilters(current => ({
+                ...current,
+                status: event.target.value as LandStatus | '',
+              }))}
+              className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+            >
+              <option value="">Tüm durumlar</option>
+              {(Object.entries(statusLabels) as [LandStatus, string][]).map(([status, label]) => (
+                <option key={status} value={status}>{label}</option>
+              ))}
+            </select>
+          </label>
           <label className="text-xs font-medium text-slate-600">
             Tapu tipi
             <select

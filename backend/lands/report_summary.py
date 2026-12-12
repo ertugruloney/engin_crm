@@ -23,7 +23,6 @@ DISPLAY_TIME_ZONE = ZoneInfo(getattr(settings, 'DISPLAY_TIME_ZONE', 'Europe/Ista
 
 STATUS_LABELS = {'BOS': 'Boşta', 'REZERV': 'Rezerve', 'KAPORA_ALINDI': 'Kapora alındı', 'TAPU': 'Satıldı'}
 STATUS_ORDER = ['TAPU', 'KAPORA_ALINDI', 'REZERV', 'BOS']
-OWNERSHIP_LABELS = {'MUSTAKIL': 'Müstakil', 'HISSELI': 'Hisseli'}
 
 # frontend/src/regions.ts ile aynı: plaka sırasına göre 81 il ve coğrafi bölgeler.
 PROVINCE_NAMES = (
@@ -67,7 +66,6 @@ class Metrics:
     deposits: int = 0
     sales: int = 0
     amount: Decimal = Decimal('0')
-    shared_sales: int = 0
 
     def as_dict(self):
         return {
@@ -77,8 +75,6 @@ class Metrics:
             'deposits': self.deposits,
             'sales': self.sales,
             'amount': self.amount,
-            'shared_sales': self.shared_sales,
-            'standalone_sales': self.sales - self.shared_sales,
         }
 
 
@@ -113,8 +109,6 @@ def _add(metrics, item, in_range):
     if item.sale_at and in_range(item.sale_at):
         metrics.sales += 1
         metrics.amount += land.sale_price or Decimal('0')
-        if land.ownership_type == 'HISSELI':
-            metrics.shared_sales += 1
 
 
 def _display_name(username, names):
@@ -138,29 +132,13 @@ def build_report_summary(date_from=None, date_to=None, period_label=''):
     totals = Metrics()
     by_region = defaultdict(Metrics)
     by_city = defaultdict(Metrics)
-    by_ownership = {'MUSTAKIL': Metrics(), 'HISSELI': Metrics()}
     status_counts = {status: 0 for status in STATUS_ORDER}
-    shared_parcels = {}
     for item in events:
         land = item.land
         _add(totals, item, in_range)
         _add(by_region[region_of(land.il)], item, in_range)
         _add(by_city[land.il or 'Belirtilmemiş'], item, in_range)
-        _add(by_ownership[land.ownership_type if land.ownership_type in by_ownership else 'MUSTAKIL'], item, in_range)
         status_counts[land.status] = status_counts.get(land.status, 0) + 1
-        if land.ownership_type == 'HISSELI':
-            key = (land.il, land.ilce, land.mahalle, land.ada, land.parsel)
-            parcel = shared_parcels.setdefault(key, {
-                'place': f'{land.il} / {land.ilce} · {land.mahalle}',
-                'parcel': f'Ada {land.ada} / Parsel {land.parsel}',
-                'total': 0,
-                'counts': {status: 0 for status in STATUS_ORDER},
-                'amount': Decimal('0'),
-            })
-            parcel['total'] += 1
-            parcel['counts'][land.status] += 1
-            if land.status == 'TAPU':
-                parcel['amount'] += land.sale_price or Decimal('0')
 
     def ranked(groups):
         return sorted(
@@ -199,14 +177,6 @@ def build_report_summary(date_from=None, date_to=None, period_label=''):
         ],
         'regions': ranked(by_region),
         'cities': ranked(by_city)[:10],
-        'ownership': [
-            {'type': key, 'name': OWNERSHIP_LABELS[key], **metrics.as_dict()} for key, metrics in by_ownership.items()
-        ],
-        'shared_parcels': sorted(
-            shared_parcels.values(),
-            key=lambda parcel: (-parcel['counts']['TAPU'] / parcel['total'], -parcel['amount'], parcel['place']),
-        )[:10],
-        'shared_parcel_count': len(shared_parcels),
         'people': people[:10],
         'cancellations': sorted(
             ({'reason': reason, 'count': count} for reason, count in cancellations.items()),

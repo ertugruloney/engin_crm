@@ -193,22 +193,27 @@ export function IdImageFields({
 function StoredIdImage({ url, label }: { url: string; label: string }) {
   const query = useQuery({
     queryKey: ['idImage', url],
-    queryFn: async () => URL.createObjectURL(await downloadTitleDeedImage(url)),
+    queryFn: () => downloadTitleDeedImage(url),
     staleTime: Infinity,
     gcTime: 60_000,
   });
+  // Önbellekte dosyanın kendisi tutulur; geçici adres her açılışta yeniden üretilir (iptal edilmiş adres gösterilmez).
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
   useEffect(() => {
-    const objectUrl = query.data;
+    if (!query.data) return;
+    const nextUrl = URL.createObjectURL(query.data);
+    setObjectUrl(nextUrl);
     return () => {
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      URL.revokeObjectURL(nextUrl);
+      setObjectUrl(null);
     };
   }, [query.data]);
 
   return (
     <figure className="min-w-0">
-      {query.data ? (
-        <a href={query.data} target="_blank" rel="noreferrer" title={`${label} – büyütmek için tıklayın`}>
-          <img src={query.data} alt={label} className="aspect-[1.58] w-full rounded-lg border border-slate-200 object-cover" />
+      {objectUrl ? (
+        <a href={objectUrl} target="_blank" rel="noreferrer" title={`${label} – büyütmek için tıklayın`}>
+          <img src={objectUrl} alt={label} className="aspect-[1.58] w-full rounded-lg border border-slate-200 object-cover" />
         </a>
       ) : (
         <div className="flex aspect-[1.58] w-full items-center justify-center rounded-lg border border-slate-200 bg-white text-xs text-slate-400">

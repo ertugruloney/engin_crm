@@ -8,7 +8,7 @@ import { statusColors, statusLabels, parcelLabel } from '../types';
 import LandLocationCard from './LandLocationCard';
 import ListingTextPanel from './ListingTextPanel';
 import ErrorBoundary from './ErrorBoundary';
-import type { ReserveLandMode } from './ReserveLandModal';
+import DepositForm from './DepositForm';
 
 interface RepresentativeLandDetailsProps {
   land: RepresentativeLand;
@@ -18,7 +18,7 @@ interface RepresentativeLandDetailsProps {
   // Çağrı merkezi: notları ve arsayı görür, hiçbir işlem yapamaz.
   readOnly?: boolean;
   onClose: () => void;
-  onReserve: (land: RepresentativeLand, mode: ReserveLandMode) => void;
+  onReserve: (land: RepresentativeLand) => void;
 }
 
 export default function RepresentativeLandDetails({
@@ -99,6 +99,8 @@ export default function RepresentativeLandDetails({
             </span>
           </div>
 
+          {canTakeDeposit && <DepositForm key={land.id} land={land} />}
+
           <LandLocationCard land={land} canEdit={false} canSyncTkgm />
 
           {/* Yapay zekâ ilan araştırması yalnızca çağrı merkezi ekranında. */}
@@ -174,29 +176,15 @@ export default function RepresentativeLandDetails({
             </p>
           )}
 
-          {((land.status === 'BOS' && !readOnly) || canTakeDeposit) && (
-            <div className="space-y-2">
-              {land.status === 'BOS' && !readOnly && (
-                <button
-                  type="button"
-                  onClick={() => onReserve(land, 'reserve')}
-                  className="w-full rounded-lg border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50"
-                >
-                  Bu arsayı rezerve et
-                </button>
-              )}
-              {canTakeDeposit && (
-                <button
-                  type="button"
-                  onClick={() => onReserve(land, 'deposit')}
-                  className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-                >
-                  Kapora alındı
-                </button>
-              )}
-            </div>
+          {land.status === 'BOS' && !readOnly && (
+            <button
+              type="button"
+              onClick={() => onReserve(land)}
+              className="w-full rounded-lg border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50"
+            >
+              Bu arsayı rezerve et
+            </button>
           )}
-
         </div>
       </section>
     </div>

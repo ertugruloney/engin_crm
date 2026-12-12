@@ -6,6 +6,7 @@ const STYLES = {
   soft: 'gap-1.5 rounded-lg bg-emerald-50 px-3 py-1.5 text-sm font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100',
   link: 'gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800',
   icon: 'h-9 w-9 justify-center rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100',
+  square: 'h-10 w-10 shrink-0 justify-center rounded-lg bg-emerald-100 text-emerald-700 hover:bg-emerald-200',
 } as const;
 
 // Müşteriyle WhatsApp sohbetini, mesajı hazır yazılmış olarak yeni sekmede açar.
@@ -21,11 +22,12 @@ export default function WhatsAppButton({
   variant?: keyof typeof STYLES;
 }) {
   const href = whatsappLink(phone, message);
-  const iconSize = variant === 'link' ? 13 : variant === 'icon' ? 17 : 16;
+  const iconOnly = variant === 'icon' || variant === 'square';
+  const iconSize = variant === 'link' ? 13 : iconOnly ? 17 : 16;
   const content = (
     <>
       <MessageCircle size={iconSize} />
-      {variant === 'icon' ? <span className="sr-only">{label}</span> : label}
+      {iconOnly ? <span className="sr-only">{label}</span> : label}
     </>
   );
 
@@ -46,7 +48,7 @@ export default function WhatsAppButton({
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      title={variant === 'icon' ? label : undefined}
+      title={iconOnly ? label : undefined}
       onClick={event => event.stopPropagation()}
       className={`inline-flex items-center transition-colors ${STYLES[variant]}`}
     >

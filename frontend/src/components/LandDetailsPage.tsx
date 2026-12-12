@@ -47,6 +47,7 @@ export default function LandDetailsPage({ isSalesSupport }: LandDetailsPageProps
         key={land.id}
         land={land}
         embedded
+        openNextStep={location.state?.openNextStep === true}
         onClose={() => navigate(returnPath)}
         onHistoryClick={() => navigate(`/land/${land.id}/history`, { state: { from: returnPath } })}
       />

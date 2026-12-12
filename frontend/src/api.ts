@@ -157,6 +157,10 @@ export const createViewerUser = async (
   return data;
 };
 
+export const deleteViewerUser = async (id: number): Promise<void> => {
+  await api.delete(`users/${id}/`);
+};
+
 export const getLands = async (): Promise<Land[]> => {
   const { data } = await api.get('lands/');
   return data;
@@ -228,8 +232,9 @@ export const updateLandStatus = async (
 };
 
 export const downloadTitleDeedImage = async (imageUrl: string): Promise<Blob> => {
-  const url = new URL(imageUrl, api.defaults.baseURL);
-  const { data } = await api.get<Blob>(url.toString(), { responseType: 'blob' });
+  // baseURL göreli ('/api/') olduğundan new URL() için taban olamaz; istek hep sayfanın kendi adresine (proxy) gider.
+  const { pathname, search } = new URL(imageUrl, window.location.origin);
+  const { data } = await api.get<Blob>(`${window.location.origin}${pathname}${search}`, { responseType: 'blob' });
   return data;
 };
 

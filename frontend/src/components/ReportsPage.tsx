@@ -1,15 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CalendarDays, ChevronRight, Download, Home, Layers, MapPin, Users } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, Home } from 'lucide-react';
 import * as xlsx from 'xlsx';
 import { getLands, getSalesLeaderboard, getViewerUsers } from '../api';
+import { averageDays, buildPeople, conversionOf, depositToSale, reservationToDeposit, waitingCount } from '../personStats';
 import { REGIONS, UNKNOWN_REGION, getRegionLabel } from '../regions';
-import { ownershipLabels, parcelLabel } from '../types';
+import { parcelLabel } from '../types';
 import type { Land, LandStatus, OwnershipType } from '../types';
+import { PeopleOverview, PersonDetail } from './PersonReport';
+import { OwnershipShare, PillGroup, PlaceOverview, PortfolioNow, RevenueHero, SalesFunnel } from './RegionReport';
+import type { MonthBar, PlaceRow, StatusCounts, Trend } from './RegionReport';
 
 // Raporlar, teknik bilgisi olmayan bir yöneticinin de bir bakışta anlayacağı şekilde sade tutulur:
-// az sayı, büyük yazı, günlük dil; ayrıntıya kartlara tıklayarak inilir.
+// az sayı, büyük yazı, günlük dil; ayrıntıya kutulara ve satırlara tıklayarak inilir.
 
 // Hangi raporun açık olduğu adresten gelir: /reports/region veya /reports/person.
 export type ReportTab = 'region' | 'personnel';
@@ -18,20 +22,22 @@ type DateRange = { from: string | null; to: string | null };
 type StatusFilter = LandStatus | 'all';
 type OwnershipFilter = OwnershipType | 'all';
 
-// Adresteki ?tip= değeri: müstakil / hisseli.
-const OWNERSHIP_PARAMS: Partial<Record<string, OwnershipType>> = { mustakil: 'MUSTAKIL', hisseli: 'HISSELI' };
-const OWNERSHIP_PARAM_OF: Record<OwnershipType, string> = { MUSTAKIL: 'mustakil', HISSELI: 'hisseli' };
-const OWNERSHIP_ORDER: OwnershipType[] = ['MUSTAKIL', 'HISSELI'];
+// Tapu tipi seçimi; adreste ?tip=mustakil / ?tip=hisseli olarak tutulur.
+const OWNERSHIP_OPTIONS: { value: OwnershipFilter; label: string; param: string | null }[] = [
+  { value: 'all', label: 'Hepsi', param: null },
+  { value: 'MUSTAKIL', label: 'Müstakil', param: 'mustakil' },
+  { value: 'HISSELI', label: 'Hisseli', param: 'hisseli' },
+];
 const ownershipOf = (land: Land): OwnershipType => land.ownership_type ?? 'MUSTAKIL';
 
 const EMPTY_LANDS: Land[] = [];
 const REGION_ORDER = [...REGIONS.map(region => region.label), UNKNOWN_REGION];
 
 const PRESETS: { value: Exclude<Preset, 'custom'>; label: string }[] = [
-  { value: 'month', label: 'Bu Ay' },
-  { value: 'quarter', label: 'Son 3 Ay' },
-  { value: 'year', label: 'Bu Yıl' },
-  { value: 'all', label: 'Tüm Zamanlar' },
+  { value: 'month', label: 'Bu ay' },
+  { value: 'quarter', label: 'Son 3 ay' },
+  { value: 'year', label: 'Bu yıl' },
+  { value: 'all', label: 'Tüm zamanlar' },
 ];
 
 // Durumların günlük dildeki karşılıkları.
@@ -67,6 +73,85 @@ const getPresetRange = (preset: Exclude<Preset, 'custom'>, today: Date): DateRan
   return { from: toLocalISODate(start), to };
 };
 
+// Karşılaştırma için önceki eşdeğer dönem: geçen yılın / geçen ayın aynı gününe kadar, diğerlerinde aynı uzunluktaki önceki günler.
+const getPreviousRange = (preset: Preset, range: DateRange): { from: string; to: string; label: string; emptyLabel: string } | null => {
+  if (!range.from || !range.to || range.from > range.to) return null;
+  const from = parseLocalDate(range.from);
+  const to = parseLocalDate(range.to);
+  if (preset === 'year' || preset === 'month') {
+    const monthsBack = preset === 'year' ? 12 : 1;
+    const back = (date: Date) => {
+      // Kısa aylarda gün taşmasın (31 Mart -> 28 Şubat).
+      const lastDay = new Date(date.getFullYear(), date.getMonth() - monthsBack + 1, 0).getDate();
+      return toLocalISODate(new Date(date.getFullYear(), date.getMonth() - monthsBack, Math.min(date.getDate(), lastDay)));
+    };
+    const name = preset === 'year' ? 'Geçen yıl' : 'Geçen ay';
+    return { from: back(from), to: back(to), label: preset === 'year' ? 'geçen yıla' : 'geçen aya', emptyLabel: `${name} bu tarihe kadar` };
+  }
+  const days = Math.round((to.getTime() - from.getTime()) / 86_400_000) + 1;
+  const shift = (date: Date) => toLocalISODate(new Date(date.getFullYear(), date.getMonth(), date.getDate() - days));
+  return { from: shift(from), to: shift(to), label: 'önceki döneme', emptyLabel: 'Önceki dönemde' };
+};
+
+const monthKey = (date: Date) => toLocalISODate(date).slice(0, 7);
+
+// Aylık ciro çubukları: "Bu yıl"da ocaktan aralığa, diğer dönemlerde dönemin bittiği aya kadarki 12 ay.
+const getChartMonths = (preset: Preset, range: DateRange) => {
+  const end = range.to ? parseLocalDate(range.to) : new Date();
+  const start = preset === 'year' ? new Date(end.getFullYear(), 0, 1) : new Date(end.getFullYear(), end.getMonth() - 11, 1);
+  return Array.from({ length: 12 }, (_, index) => {
+    const date = new Date(start.getFullYear(), start.getMonth() + index, 1);
+    return {
+      key: monthKey(date),
+      label: date.toLocaleDateString('tr-TR', { month: 'short' }),
+      fullLabel: date.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' }),
+    };
+  });
+};
+
+// Aylık çubuklar, önceki döneme göre değişim ve dönemin en iyi ayı.
+const buildRevenue = (sales: { at: Date; amount: number }[], inRange: (date: Date) => boolean, preset: Preset, range: DateRange) => {
+  const sumBetween = (from: string, to: string) =>
+    sales.reduce((sum, sale) => {
+      const iso = toLocalISODate(sale.at);
+      return iso >= from && iso <= to ? sum + sale.amount : sum;
+    }, 0);
+  const byMonth = new Map<string, number>();
+  const byMonthInRange = new Map<string, number>();
+  for (const sale of sales) {
+    const key = monthKey(sale.at);
+    byMonth.set(key, (byMonth.get(key) ?? 0) + sale.amount);
+    if (inRange(sale.at)) byMonthInRange.set(key, (byMonthInRange.get(key) ?? 0) + sale.amount);
+  }
+  const months: MonthBar[] = getChartMonths(preset, range).map(month => ({ ...month, amount: byMonth.get(month.key) ?? 0 }));
+  const best = [...byMonthInRange.entries()].filter(([, amount]) => amount > 0).sort((a, b) => b[1] - a[1])[0];
+  // Tek aylık dönemde "en iyi ay" bir şey anlatmaz.
+  const spansMonths = !range.from || !range.to || range.from.slice(0, 7) !== range.to.slice(0, 7);
+  const bestDate = best ? parseLocalDate(`${best[0]}-01`) : null;
+  const sameYear = bestDate?.getFullYear() === new Date().getFullYear();
+  const previous = getPreviousRange(preset, range);
+  const before = previous ? sumBetween(previous.from, previous.to) : 0;
+  const current = [...byMonthInRange.values()].reduce((sum, amount) => sum + amount, 0);
+  const trend: Trend = !previous
+    ? null
+    : before > 0
+      ? { percent: Math.round(((current - before) / before) * 100), label: previous.label }
+      : { percent: null, label: previous.emptyLabel };
+  return {
+    months,
+    trend,
+    bestMonth: best && bestDate && spansMonths
+      ? { key: best[0], label: bestDate.toLocaleDateString('tr-TR', sameYear ? { month: 'long' } : { month: 'long', year: 'numeric' }) }
+      : null,
+  };
+};
+
+const countStatuses = (items: { land: Land }[]): StatusCounts => {
+  const counts: StatusCounts = { TAPU: 0, KAPORA_ALINDI: 0, REZERV: 0, BOS: 0 };
+  for (const item of items) counts[item.land.status] += 1;
+  return counts;
+};
+
 const formatCurrency = (amount: number) =>
   new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY', maximumFractionDigits: 0 }).format(amount);
 
@@ -82,14 +167,6 @@ const formatMoney = (amount: number) => {
 const formatDate = (value: string | Date | null) =>
   value ? new Date(value).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
 
-// "demo.ahmet.yilmaz" -> "Ahmet Yilmaz"
-const displayName = (username: string) =>
-  username
-    .split(/[._-]+/)
-    .filter(part => part && part !== 'demo')
-    .map(part => part.charAt(0).toLocaleUpperCase('tr-TR') + part.slice(1))
-    .join(' ') || username;
-
 type Metrics = {
   lands: number;
   available: number;
@@ -97,17 +174,10 @@ type Metrics = {
   deposits: number;
   sales: number;
   amount: number;
-  // Satışların hisseli olanları (müstakil = sales - sharedSales).
-  sharedSales: number;
-  sharedAmount: number;
 };
 const emptyMetrics = (): Metrics => ({
-  lands: 0, available: 0, reservations: 0, deposits: 0, sales: 0, amount: 0, sharedSales: 0, sharedAmount: 0,
+  lands: 0, available: 0, reservations: 0, deposits: 0, sales: 0, amount: 0,
 });
-
-// "6 müstakil · 4 hisse satıldı" gibi kırılım satırı; satış yoksa boş.
-const salesSplitText = (sales: number, sharedSales: number) =>
-  sales > 0 ? `${sales - sharedSales} müstakil · ${sharedSales} hisse satıldı` : '';
 
 // Her arsanın rapora giren olayları: rezervasyonlar, son kapora ve (hâlâ tapuluysa) son tapu.
 type LandEvents = {
@@ -145,10 +215,6 @@ const addToMetrics = (target: Metrics, item: LandEvents, inRange: (date: Date) =
   if (item.sale && inRange(item.sale.at)) {
     target.sales += 1;
     target.amount += item.sale.amount;
-    if (ownershipOf(item.land) === 'HISSELI') {
-      target.sharedSales += 1;
-      target.sharedAmount += item.sale.amount;
-    }
   }
 };
 
@@ -163,96 +229,6 @@ const exportToExcel = (sheets: { name: string; rows: Record<string, string | num
 // ---------------------------------------------------------------------------
 // Parçalar
 // ---------------------------------------------------------------------------
-
-// Sayfanın en üstündeki tek cümlelik özet.
-function Headline({ place, period, metrics }: { place: string; period: string; metrics: Pick<Metrics, 'sales' | 'amount' | 'reservations' | 'deposits'> }) {
-  return (
-    <section className="rounded-2xl bg-gradient-to-br from-[#13254f] to-[#1d4ed8] p-6 text-white shadow-lg sm:p-8">
-      <p className="text-sm font-medium text-blue-100">
-        {place} · {period}
-      </p>
-      {metrics.sales > 0 ? (
-        <p className="mt-2 text-2xl font-bold leading-snug sm:text-3xl">
-          {metrics.sales} arsa satıldı, toplam{' '}
-          <span className="whitespace-nowrap" title={formatCurrency(metrics.amount)}>{formatMoney(metrics.amount)}</span>.
-        </p>
-      ) : (
-        <p className="mt-2 text-2xl font-bold sm:text-3xl">Bu dönemde satış yapılmadı.</p>
-      )}
-      <p className="mt-2 text-blue-100">
-        Ayrıca {metrics.reservations} arsa rezerve edildi, {metrics.deposits} arsadan kapora alındı.
-      </p>
-    </section>
-  );
-}
-
-function NumberTile({ label, value, hint, color }: { label: string; value: string | number; hint: string; color: string }) {
-  return (
-    <div className={`${CARD} p-5`}>
-      <p className="flex items-center gap-2 text-sm font-medium text-slate-600">
-        <span className={`h-3 w-3 rounded-full ${color}`} />
-        {label}
-      </p>
-      <p className="mt-2 text-3xl font-bold tracking-tight text-slate-900">{value}</p>
-      <p className="mt-1 text-sm text-slate-400">{hint}</p>
-    </div>
-  );
-}
-
-function NumberTiles({ metrics }: { metrics: Pick<Metrics, 'sales' | 'amount' | 'reservations' | 'deposits'> }) {
-  return (
-    <section aria-label="Rakamlar" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      <NumberTile label="Satılan arsa" value={metrics.sales} hint="Tapusu verilen arsalar" color={STATUS_INFO.TAPU.dot} />
-      <NumberTile label="Gelen para" value={formatMoney(metrics.amount)} hint="Satılan arsaların toplam fiyatı" color="bg-violet-500" />
-      <NumberTile label="Kapora alınan" value={metrics.deposits} hint="Ön ödemesi alınan arsalar" color={STATUS_INFO.KAPORA_ALINDI.dot} />
-      <NumberTile label="Rezerve edilen" value={metrics.reservations} hint="Müşterinin ayırttığı arsalar" color={STATUS_INFO.REZERV.dot} />
-    </section>
-  );
-}
-
-// Bir yer (bölge/il/ilçe) ya da kişi için tıklanabilir kart.
-function SummaryCard({
-  title,
-  badge,
-  amount,
-  maxAmount,
-  lines,
-  onClick,
-}: {
-  title: string;
-  badge?: React.ReactNode;
-  amount: number;
-  maxAmount: number;
-  lines: string[];
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`${CARD} group flex flex-col p-5 text-left transition hover:-translate-y-0.5 hover:shadow-lg hover:ring-blue-200 ${
-        amount === 0 ? 'opacity-70' : ''
-      }`}
-    >
-      <div className="flex items-center gap-3">
-        {badge}
-        <p className="min-w-0 flex-1 truncate text-lg font-semibold text-slate-800">{title}</p>
-        <ChevronRight size={20} className="shrink-0 text-slate-300 transition-colors group-hover:text-blue-500" />
-      </div>
-      <p className="mt-3 text-2xl font-bold text-slate-900" title={formatCurrency(amount)}>
-        {amount > 0 ? formatMoney(amount) : 'Satış yok'}
-      </p>
-      <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100">
-        <div className="h-full rounded-full bg-blue-500" style={{ width: `${maxAmount > 0 ? (amount / maxAmount) * 100 : 0}%` }} />
-      </div>
-      <div className="mt-3 space-y-0.5 text-sm text-slate-500">
-        {lines.map(line => (
-          <p key={line}>{line}</p>
-        ))}
-      </div>
-    </button>
-  );
-}
 
 function StatusChip({ status }: { status: LandStatus }) {
   return (
@@ -350,195 +326,6 @@ function LandList({
   );
 }
 
-// Müstakil / hisseli seçimi; her iki rapordaki tüm rakamları süzer.
-function OwnershipPicker({ value, onChange }: { value: OwnershipFilter; onChange: (value: OwnershipFilter) => void }) {
-  const options: { value: OwnershipFilter; label: string }[] = [
-    { value: 'all', label: 'Hepsi' },
-    ...OWNERSHIP_ORDER.map(type => ({ value: type as OwnershipFilter, label: ownershipLabels[type] })),
-  ];
-  return (
-    <div className={`${CARD} flex flex-wrap items-center gap-3 p-4`}>
-      <span className="flex items-center gap-2 text-base font-semibold text-slate-700">
-        <Layers size={20} className="text-violet-600" />
-        Tapu tipi?
-      </span>
-      {options.map(option => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={value === option.value}
-          onClick={() => onChange(option.value)}
-          className={`rounded-xl px-5 py-2.5 text-base font-medium transition-colors ${
-            value === option.value ? 'bg-violet-600 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-const OWNERSHIP_STYLE: Record<OwnershipType, { dot: string; hint: string }> = {
-  MUSTAKIL: { dot: 'bg-sky-500', hint: 'Parselin tamamı tek müşteriye satılır' },
-  HISSELI: { dot: 'bg-violet-500', hint: 'Parsel paylara bölünür, her hisse ayrı satılır' },
-};
-
-// Seçili yer ve dönem için müstakil ve hisseli arsaların yan yana karşılaştırması.
-function OwnershipBreakdown({
-  metrics,
-  selected,
-  onSelect,
-}: {
-  metrics: Record<OwnershipType, Metrics>;
-  selected: OwnershipFilter;
-  onSelect: (value: OwnershipFilter) => void;
-}) {
-  const totalAmount = metrics.MUSTAKIL.amount + metrics.HISSELI.amount;
-  return (
-    <section>
-      <h2 className="mb-3 text-xl font-bold text-slate-800">Müstakil ve hisseli</h2>
-      <div className="grid gap-4 md:grid-cols-2">
-        {OWNERSHIP_ORDER.map(type => {
-          const item = metrics[type];
-          const share = totalAmount > 0 ? Math.round((item.amount / totalAmount) * 100) : 0;
-          const unit = type === 'HISSELI' ? 'hisse' : 'arsa';
-          return (
-            <button
-              key={type}
-              type="button"
-              aria-pressed={selected === type}
-              onClick={() => onSelect(selected === type ? 'all' : type)}
-              className={`${CARD} group p-5 text-left transition hover:-translate-y-0.5 hover:shadow-lg ${
-                selected === type ? 'ring-2 ring-violet-400' : 'hover:ring-violet-200'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <span className={`h-3 w-3 rounded-full ${OWNERSHIP_STYLE[type].dot}`} />
-                <p className="flex-1 text-lg font-semibold text-slate-800">{ownershipLabels[type]}</p>
-                <ChevronRight size={20} className="text-slate-300 group-hover:text-violet-500" />
-              </div>
-              <p className="mt-1 text-sm text-slate-400">{OWNERSHIP_STYLE[type].hint}</p>
-              <p className="mt-3 text-2xl font-bold text-slate-900" title={formatCurrency(item.amount)}>
-                {item.amount > 0 ? formatMoney(item.amount) : 'Satış yok'}
-                {item.amount > 0 && <span className="ml-2 text-base font-medium text-slate-400">gelirin %{share}'i</span>}
-              </p>
-              <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-                {[
-                  ['Satılan', item.sales],
-                  ['Kapora', item.deposits],
-                  ['Rezerve', item.reservations],
-                  ['Boşta', item.available],
-                ].map(([label, value]) => (
-                  <div key={label} className="rounded-lg bg-slate-50 px-3 py-2">
-                    <dt className="text-slate-500">{label}</dt>
-                    <dd className="text-lg font-semibold text-slate-800">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-              <p className="mt-3 text-sm text-slate-500">Toplam {item.lands} {unit}</p>
-            </button>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-// Bir hisseli parselin hisselerinin şu anki durumu.
-type SharedParcel = {
-  key: string;
-  place: string;
-  parcel: string;
-  total: number;
-  counts: Record<LandStatus, number>;
-  amount: number;
-  firstLandId: number;
-};
-
-const groupSharedParcels = (items: LandEvents[]): SharedParcel[] => {
-  const map = new Map<string, SharedParcel>();
-  for (const { land } of items) {
-    if (ownershipOf(land) !== 'HISSELI') continue;
-    const key = [land.il, land.ilce, land.mahalle, land.ada, land.parsel].join('|');
-    const parcel = map.get(key) ?? {
-      key,
-      place: `${land.il} / ${land.ilce} · ${land.mahalle}`,
-      parcel: `Ada ${land.ada} / Parsel ${land.parsel}`,
-      total: 0,
-      counts: { TAPU: 0, KAPORA_ALINDI: 0, REZERV: 0, BOS: 0 },
-      amount: 0,
-      firstLandId: land.id,
-    };
-    parcel.total += 1;
-    parcel.counts[land.status] += 1;
-    if (land.status === 'TAPU') parcel.amount += Number(land.sale_price ?? 0);
-    map.set(key, parcel);
-  }
-  return [...map.values()].sort(
-    (a, b) => b.counts.TAPU / b.total - a.counts.TAPU / a.total || b.amount - a.amount || a.place.localeCompare(b.place, 'tr'),
-  );
-};
-
-function SharedParcelList({ parcels, onOpen }: { parcels: SharedParcel[]; onOpen: (landId: number) => void }) {
-  return (
-    <section className={`${CARD} min-w-0 p-6`}>
-      <h2 className="text-xl font-bold text-slate-800">Hisseli parseller</h2>
-      <p className="mt-1 text-sm text-slate-500">
-        Her parselin kaç hissesinin satıldığı (şu anki durum). Hisselerine bakmak için parsele tıklayın.
-      </p>
-      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-        {STATUS_ORDER.map(status => (
-          <span key={status} className="flex items-center gap-1.5">
-            <span className={`h-2.5 w-2.5 rounded-full ${STATUS_INFO[status].dot}`} />
-            {STATUS_INFO[status].label}
-          </span>
-        ))}
-      </div>
-      <ul className="mt-4 divide-y divide-slate-100">
-        {parcels.map(parcel => (
-          <li key={parcel.key}>
-            <button
-              type="button"
-              onClick={() => onOpen(parcel.firstLandId)}
-              className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-3 py-4 text-left transition-colors hover:bg-violet-50/60"
-            >
-              <div className="min-w-[14rem] flex-1">
-                <p className="font-semibold text-slate-800">{parcel.parcel}</p>
-                <p className="text-sm text-slate-500">{parcel.place}</p>
-              </div>
-              <div className="w-full min-w-[12rem] flex-1 sm:w-auto">
-                <p className="mb-1 text-sm text-slate-600">
-                  <span className="font-semibold text-slate-900">{parcel.counts.TAPU}</span> / {parcel.total} hisse satıldı
-                </p>
-                <div className="flex h-2.5 overflow-hidden rounded-full bg-slate-100">
-                  {STATUS_ORDER.map(status => (
-                    <div
-                      key={status}
-                      className={STATUS_INFO[status].dot}
-                      style={{ width: `${(parcel.counts[status] / parcel.total) * 100}%` }}
-                      title={`${STATUS_INFO[status].label}: ${parcel.counts[status]}`}
-                    />
-                  ))}
-                </div>
-              </div>
-              <div className="w-32 text-right">
-                <p className="text-sm text-slate-400">Gelen para</p>
-                <p className="font-semibold text-slate-800" title={parcel.amount ? formatCurrency(parcel.amount) : undefined}>
-                  {parcel.amount ? formatMoney(parcel.amount) : '—'}
-                </p>
-              </div>
-              <ChevronRight size={20} className="shrink-0 text-slate-300" />
-            </button>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-const RANK_BADGES = ['bg-amber-100 text-amber-700', 'bg-slate-200 text-slate-700', 'bg-orange-100 text-orange-700'];
-
 // ---------------------------------------------------------------------------
 // Sayfa
 // ---------------------------------------------------------------------------
@@ -575,14 +362,12 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
   const cityFilter = params.get('il') ?? '';
   const districtFilter = params.get('ilce') ?? '';
   const personFilter = params.get('kisi') ?? '';
-  const ownershipFilter: OwnershipFilter = OWNERSHIP_PARAMS[params.get('tip') ?? ''] ?? 'all';
-  const setOwnershipFilter = (value: OwnershipFilter) =>
-    updateParams({ tip: value === 'all' ? null : OWNERSHIP_PARAM_OF[value] });
-  const matchesOwnership = (land: Land) => ownershipFilter === 'all' || ownershipOf(land) === ownershipFilter;
-  const [showCustomDates, setShowCustomDates] = useState(preset === 'custom');
+  const ownershipOption = OWNERSHIP_OPTIONS.find(item => item.param !== null && item.param === params.get('tip')) ?? OWNERSHIP_OPTIONS[0];
+  const ownershipFilter = ownershipOption.value;
 
-  const openLand = (landId: number) =>
-    navigate(`/land/${landId}`, { state: { from: `${location.pathname}${location.search}` } });
+  // openNextStep: arsa kartı sıradaki adımın (kapora ya da tapu) formu açık gelir.
+  const openLand = (landId: number, openNextStep = false) =>
+    navigate(`/land/${landId}`, { state: { from: `${location.pathname}${location.search}`, openNextStep } });
   const setStatusFilter = (value: StatusFilter) => updateParams({ durum: value === 'all' ? null : value });
 
   const landsQuery = useQuery({ queryKey: ['lands'], queryFn: getLands });
@@ -591,14 +376,16 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
     queryFn: () => getSalesLeaderboard({ dateFrom: range.from ?? undefined, dateTo: range.to ?? undefined }),
     enabled: tab === 'personnel',
   });
+  // Tarihsiz tablo: önceki dönem karşılaştırması, satış süreleri ve bugün bekleyen işlerin sahibi için.
+  const allTimeQuery = useQuery({
+    queryKey: ['salesLeaderboard', 'reports', 'all-time'],
+    queryFn: () => getSalesLeaderboard(),
+    enabled: tab === 'personnel',
+  });
   const usersQuery = useQuery({ queryKey: ['viewerUsers'], queryFn: getViewerUsers, enabled: tab === 'personnel' });
 
   const lands = landsQuery.data ?? EMPTY_LANDS;
   const events = useMemo(() => lands.map(toLandEvents), [lands]);
-  const isShared = (landId: number) => {
-    const land = landById.get(landId);
-    return land ? ownershipOf(land) === 'HISSELI' : false;
-  };
   const landById = useMemo(() => new Map(lands.map(land => [land.id, land])), [lands]);
 
   const inRange = useMemo(() => {
@@ -610,7 +397,7 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
 
   // ---- Bölge raporu: Türkiye → bölge → il → ilçe ----
   const level: 'region' | 'il' | 'ilce' | 'land' = districtFilter ? 'land' : cityFilter ? 'ilce' : regionFilter ? 'il' : 'region';
-  // Seçili yerdeki tüm arsalar (tapu tipinden bağımsız); kırılım kartları ve hisseli parseller bundan çıkar.
+  // Seçili yerdeki tüm arsalar (tapu tipinden bağımsız); müstakil/hisseli kartları bundan çıkar.
   const placeAllEvents = useMemo(
     () =>
       events.filter(
@@ -625,12 +412,11 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
     () => (ownershipFilter === 'all' ? placeAllEvents : placeAllEvents.filter(item => ownershipOf(item.land) === ownershipFilter)),
     [placeAllEvents, ownershipFilter],
   );
-  const ownershipBreakdown = useMemo(() => {
+  const ownershipTotals = useMemo(() => {
     const result: Record<OwnershipType, Metrics> = { MUSTAKIL: emptyMetrics(), HISSELI: emptyMetrics() };
     for (const item of placeAllEvents) addToMetrics(result[ownershipOf(item.land)], item, inRange);
     return result;
   }, [placeAllEvents, inRange]);
-  const sharedParcels = useMemo(() => groupSharedParcels(placeAllEvents), [placeAllEvents]);
   const placeTotals = useMemo(() => {
     const result = emptyMetrics();
     for (const item of placeEvents) addToMetrics(result, item, inRange);
@@ -654,6 +440,23 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
         (level === 'region' ? REGION_ORDER.indexOf(a[0]) - REGION_ORDER.indexOf(b[0]) : b[1].lands - a[1].lands),
     );
   }, [placeEvents, inRange, level]);
+  // Tablo satırları: ciro seçili dönemin, durumlar bugünün. Türkiye görünümünde arsası olmayan bölgeler de listelenir.
+  const placeRows = useMemo<PlaceRow[]>(() => {
+    const keyOf = (item: LandEvents) =>
+      (level === 'region' ? item.region : level === 'il' ? item.land.il : item.land.ilce) || 'Belirtilmemiş';
+    const rows = placeCards.map(([name, metrics]) => ({
+      name,
+      amount: metrics.amount,
+      total: metrics.lands,
+      counts: countStatuses(placeEvents.filter(item => keyOf(item) === name)),
+    }));
+    const missing = level === 'region' ? REGIONS.filter(region => !rows.some(row => row.name === region.label)) : [];
+    return [...rows, ...missing.map(region => ({ name: region.label, amount: 0, total: 0, counts: countStatuses([]) }))];
+  }, [placeCards, placeEvents, level]);
+  const revenue = useMemo(
+    () => buildRevenue(placeEvents.flatMap(item => (item.sale ? [item.sale] : [])), inRange, preset, range),
+    [placeEvents, inRange, preset, range],
+  );
   const placeLandRows: LandRow[] = useMemo(
     () =>
       cityFilter
@@ -664,66 +467,24 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
     [placeEvents, cityFilter],
   );
 
-  // ---- Kişi raporu ----
-  const people = (leaderboardQuery.data?.results ?? [])
-    .map(row => {
-      const sharedSold = row.lands.filter(item => item.sold_at && isShared(item.land_id));
-      const base = {
-        username: row.username,
-        reservations: row.reservations,
-        deposits: row.deposits,
-        sales: row.sales,
-        amount: Number(row.amount),
-        lands: row.lands,
-        sharedSales: sharedSold.length,
-        sharedAmount: sharedSold.reduce((sum, item) => sum + Number(landById.get(item.land_id)?.sale_price ?? 0), 0),
-      };
-      if (ownershipFilter === 'all') return base;
-      // Tapu tipi seçiliyse rakamlar kişinin o tipteki arsalarından yeniden sayılır.
-      const typed = row.lands.filter(item => {
-        const land = landById.get(item.land_id);
-        return land !== undefined && matchesOwnership(land);
-      });
-      const sold = typed.filter(item => item.sold_at);
-      const amount = sold.reduce((sum, item) => sum + Number(landById.get(item.land_id)?.sale_price ?? 0), 0);
-      return {
-        ...base,
-        reservations: typed.filter(item => item.reserved_at).length,
-        deposits: typed.filter(item => item.deposit_at).length,
-        sales: sold.length,
-        amount,
-        lands: typed,
-        sharedSales: ownershipFilter === 'HISSELI' ? sold.length : 0,
-        sharedAmount: ownershipFilter === 'HISSELI' ? amount : 0,
-      };
-    })
-    .filter(row => ownershipFilter === 'all' || row.lands.length > 0)
-    .sort((a, b) => b.amount - a.amount || b.sales - a.sales || a.username.localeCompare(b.username));
-  const peopleTotals = people.reduce(
-    (sum, row) => ({
-      reservations: sum.reservations + row.reservations,
-      deposits: sum.deposits + row.deposits,
-      sales: sum.sales + row.sales,
-      amount: sum.amount + row.amount,
-    }),
-    { reservations: 0, deposits: 0, sales: 0, amount: 0 },
-  );
-  const idlePeople = (usersQuery.data ?? [])
-    .map(user => user.username)
-    .filter(name => !people.some(row => row.username === name));
-  const person = personFilter
-    ? people.find(row => row.username === personFilter) ?? {
-        username: personFilter,
-        reservations: 0,
-        deposits: 0,
-        sales: 0,
-        amount: 0,
-        lands: [],
-        sharedSales: 0,
-        sharedAmount: 0,
-      }
-    : null;
-  const personRank = person ? people.findIndex(row => row.username === person.username) : -1;
+  // ---- Kişi raporu (tapu tipi seçimi burada yoktur) ----
+  const people = useMemo(() => {
+    if (!leaderboardQuery.data || !allTimeQuery.data) return [];
+    const previous = getPreviousRange(preset, range);
+    return buildPeople({
+      periodRows: leaderboardQuery.data.results,
+      allTimeRows: allTimeQuery.data.results,
+      // Çağrı merkezi satış yapmadığı için listelenmez.
+      usernames: (usersQuery.data ?? []).filter(user => user.role !== 'call_center').map(user => user.username),
+      lands,
+      inRange,
+      inPreviousRange: previous && (date => {
+        const iso = toLocalISODate(date);
+        return iso >= previous.from && iso <= previous.to;
+      }),
+    });
+  }, [leaderboardQuery.data, allTimeQuery.data, usersQuery.data, lands, inRange, preset, range]);
+  const person = people.find(item => item.username === personFilter) ?? null;
   const personLandRows: LandRow[] = (person?.lands ?? []).flatMap(item => {
     const land = landById.get(item.land_id);
     if (!land) return [];
@@ -744,8 +505,8 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
       ? `${range.from ? formatDate(parseLocalDate(range.from)) : 'Başlangıç'} – ${range.to ? formatDate(parseLocalDate(range.to)) : 'bugün'}`
       : PRESETS.find(item => item.value === preset)?.label ?? '';
   const fileSuffix = `${range.from ?? 'baslangic'}_${range.to ?? 'bugun'}`;
-  const typeSuffix = ownershipFilter === 'all' ? '' : `-${ownershipLabels[ownershipFilter]}`;
-  const typeText = ownershipFilter === 'all' ? '' : ` · ${ownershipLabels[ownershipFilter]}`;
+
+  const typeSuffix = ownershipOption.param ? `-${ownershipOption.param}` : '';
 
   // Bölge yolu: Türkiye › Marmara › İstanbul › Başakşehir
   const crumbs = [
@@ -769,7 +530,6 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
       Mahalle: row.land.mahalle,
       Ada: row.land.ada,
       Parsel: row.land.parsel,
-      'Tapu Tipi': ownershipLabels[ownershipOf(row.land)],
       'Hisse No': row.land.hisse_no || '',
       Durum: STATUS_INFO[row.land.status].label,
       Müşteri: row.land.customer_name,
@@ -786,10 +546,7 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
           rows: placeCards.map(([name, metrics]) => ({
             Yer: name,
             'Satılan Arsa': metrics.sales,
-            'Müstakil Satış': metrics.sales - metrics.sharedSales,
-            'Hisse Satışı': metrics.sharedSales,
             'Gelen Para (₺)': metrics.amount,
-            'Hisselerden Gelen (₺)': metrics.sharedAmount,
             'Kapora Alınan': metrics.deposits,
             'Rezerve Edilen': metrics.reservations,
             'Toplam Arsa': metrics.lands,
@@ -797,37 +554,12 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
           })),
         });
       }
-      sheets.push({
-        name: 'Tapu Tipi',
-        rows: OWNERSHIP_ORDER.map(type => ({
-          'Tapu Tipi': ownershipLabels[type],
-          'Satılan': ownershipBreakdown[type].sales,
-          'Gelen Para (₺)': ownershipBreakdown[type].amount,
-          'Kapora Alınan': ownershipBreakdown[type].deposits,
-          'Rezerve Edilen': ownershipBreakdown[type].reservations,
-          'Toplam': ownershipBreakdown[type].lands,
-          'Boşta Olan': ownershipBreakdown[type].available,
-        })),
-      });
-      if (sharedParcels.length > 0 && ownershipFilter !== 'MUSTAKIL') {
-        sheets.push({
-          name: 'Hisseli Parseller',
-          rows: sharedParcels.map(parcel => ({
-            Yer: parcel.place,
-            Parsel: parcel.parcel,
-            'Toplam Hisse': parcel.total,
-            'Satılan Hisse': parcel.counts.TAPU,
-            'Kapora Alınan': parcel.counts.KAPORA_ALINDI,
-            Rezerve: parcel.counts.REZERV,
-            Boşta: parcel.counts.BOS,
-            'Gelen Para (₺)': parcel.amount,
-          })),
-        });
-      }
       if (placeLandRows.length > 0) sheets.push({ name: 'Arsalar', rows: landRowsToExcel(placeLandRows) });
+      // Hiç arsa yoksa Excel dosyası oluşturulamaz (sayfasız kitap yazılamaz).
+      if (sheets.length === 0) return;
       exportToExcel(sheets, `rapor-${crumbs.map(crumb => crumb.label).join('-')}${typeSuffix}-${fileSuffix}.xlsx`);
     } else if (person) {
-      exportToExcel([{ name: 'Arsalar', rows: landRowsToExcel(personLandRows) }], `rapor-${displayName(person.username)}${typeSuffix}-${fileSuffix}.xlsx`);
+      exportToExcel([{ name: 'Arsalar', rows: landRowsToExcel(personLandRows) }], `rapor-${person.label}-${fileSuffix}.xlsx`);
     } else {
       exportToExcel(
         [
@@ -835,120 +567,113 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
             name: 'Kişiler',
             rows: people.map((row, index) => ({
               Sıra: index + 1,
-              Kişi: displayName(row.username),
+              Kişi: row.label,
               'Satılan Arsa': row.sales,
-              'Müstakil Satış': row.sales - row.sharedSales,
-              'Hisse Satışı': row.sharedSales,
               'Gelen Para (₺)': row.amount,
               'Kapora Alınan': row.deposits,
               'Rezerve Edilen': row.reservations,
+              'Rezerv → Kapora (%)': reservationToDeposit(row) ?? '',
+              'Kapora → Satış (%)': depositToSale(row) ?? '',
+              'Rezerv → Satış (%)': conversionOf(row) ?? '',
+              'Devam Eden Rezerv': row.openLands,
+              'Boşa Çıkan Rezerv': row.lostLands,
+              'Ortalama Satış Süresi (gün)': averageDays(row.saleDays) ?? '',
+              'Bekleyen İş (bugün)': waitingCount(row),
+              'Geciken İş (bugün)': row.late,
             })),
           },
         ],
-        `rapor-kisiler${typeSuffix}-${fileSuffix}.xlsx`,
+        `rapor-kisiler-${fileSuffix}.xlsx`,
       );
     }
   };
 
-  const maxPlaceAmount = Math.max(0, ...placeCards.map(([, metrics]) => metrics.amount));
-  const maxPersonAmount = Math.max(0, ...people.map(row => row.amount));
+  const dateInputs = (
+    <div className="flex w-full flex-wrap items-end gap-4 border-t border-slate-100 pt-3">
+      {(['from', 'to'] as const).map(field => (
+        <label key={field} className="text-sm font-medium text-slate-600">
+          {field === 'from' ? 'Şu tarihten' : 'Şu tarihe kadar'}
+          <input
+            type="date"
+            value={range[field] ?? ''}
+            max={field === 'from' ? range.to ?? undefined : undefined}
+            min={field === 'to' ? range.from ?? undefined : undefined}
+            onChange={event => {
+              const next = { ...range, [field]: event.target.value || null };
+              updateParams({ donem: 'custom', baslangic: next.from, bitis: next.to });
+            }}
+            className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-base text-slate-800 focus:border-blue-400 focus:outline-none"
+          />
+        </label>
+      ))}
+    </div>
+  );
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full space-y-5">
       {/* Başlık */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="flex items-center gap-3 text-3xl font-bold tracking-tight text-slate-900">
-            {tab === 'region' ? <MapPin size={30} className="text-blue-600" /> : <Users size={30} className="text-blue-600" />}
+          <h1 className="text-3xl font-bold tracking-tight text-slate-900">
             {tab === 'region' ? 'Bölgelere Göre Satışlar' : 'Kişilere Göre Satışlar'}
           </h1>
           <p className="mt-2 text-lg text-slate-500">
             {tab === 'region'
-              ? 'Hangi bölgede, hangi ilde ne kadar satış yapıldığını görün. Ayrıntı için kartlara tıklayın.'
-              : 'Kimin ne kadar satış yaptığını görün. Ayrıntı için bir kişiye tıklayın.'}
+              ? 'Hangi bölgede ne kadar sattığını, portföyünün ne durumda olduğunu tek bakışta gör.'
+              : 'Kim önde, kim rezervini satışa çeviriyor, kimin işi bekliyor?'}
           </p>
         </div>
         <button
           type="button"
           onClick={handleExport}
           disabled={tab === 'personnel' && !leaderboardQuery.data}
-          className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 disabled:opacity-50"
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50"
         >
           <Download size={16} />
           Excel olarak indir
         </button>
       </div>
 
-      {/* Tarih seçimi */}
-      <div className={`${CARD} flex flex-wrap items-center gap-3 p-4`}>
-        <span className="flex items-center gap-2 text-base font-semibold text-slate-700">
-          <CalendarDays size={20} className="text-blue-600" />
-          Hangi dönem?
-        </span>
-        {PRESETS.map(item => (
-          <button
-            key={item.value}
-            type="button"
-            aria-pressed={preset === item.value}
-            onClick={() => {
-              setShowCustomDates(false);
-              updateParams({ donem: item.value, baslangic: null, bitis: null });
-            }}
-            className={`rounded-xl px-5 py-2.5 text-base font-medium transition-colors ${
-              preset === item.value ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-        <button
-          type="button"
-          aria-expanded={showCustomDates}
-          onClick={() => setShowCustomDates(current => !current)}
-          className={`rounded-xl px-5 py-2.5 text-base font-medium transition-colors ${
-            preset === 'custom' ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-          }`}
-        >
-          Tarih seç
-        </button>
-        {showCustomDates && (
-          <div className="flex w-full flex-wrap items-end gap-4 border-t border-slate-100 pt-3">
-            {(['from', 'to'] as const).map(field => (
-              <label key={field} className="text-sm font-medium text-slate-600">
-                {field === 'from' ? 'Şu tarihten' : 'Şu tarihe kadar'}
-                <input
-                  type="date"
-                  value={range[field] ?? ''}
-                  max={field === 'from' ? range.to ?? undefined : undefined}
-                  min={field === 'to' ? range.from ?? undefined : undefined}
-                  onChange={event => {
-                    const next = { ...range, [field]: event.target.value || null };
-                    updateParams({ donem: 'custom', baslangic: next.from, bitis: next.to });
-                  }}
-                  className="mt-1 block rounded-lg border border-slate-300 px-3 py-2 text-base text-slate-800 focus:border-blue-400 focus:outline-none"
-                />
-              </label>
-            ))}
+      {/* Dönem ve (bölge raporunda) tapu tipi seçimi */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl border border-slate-200 bg-white p-3 sm:px-5">
+        <PillGroup<Preset>
+          label="Dönem"
+          options={[...PRESETS, { value: 'custom', label: 'Tarih seç…' }]}
+          value={preset}
+          onChange={value => {
+            // "Tarih seç" o anki dönemin tarihleriyle başlar.
+            updateParams({
+              donem: value,
+              baslangic: value === 'custom' ? range.from : null,
+              bitis: value === 'custom' ? range.to : null,
+            });
+          }}
+        />
+        {tab === 'region' && (
+          <div className="lg:border-l lg:border-slate-200 lg:pl-6">
+            <PillGroup
+              label="Tapu tipi"
+              options={OWNERSHIP_OPTIONS}
+              value={ownershipFilter}
+              onChange={value => updateParams({ tip: OWNERSHIP_OPTIONS.find(item => item.value === value)?.param ?? null })}
+            />
           </div>
         )}
+        {preset === 'custom' && dateInputs}
       </div>
-
-      <OwnershipPicker value={ownershipFilter} onChange={setOwnershipFilter} />
 
       {tab === 'region' && (
         <>
           {/* Nerede olduğumuz: Türkiye › Marmara › İstanbul */}
-          <nav aria-label="Konum" className="flex flex-wrap items-center gap-2 text-lg">
-            {crumbs.length > 1 && (
-              <button
-                type="button"
-                onClick={crumbs[crumbs.length - 2].onClick}
-                className="mr-2 inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-base font-medium text-slate-700 shadow-sm ring-1 ring-slate-200 hover:bg-slate-50"
-              >
-                <ArrowLeft size={18} />
-                Geri
-              </button>
-            )}
+          {crumbs.length > 1 && <nav aria-label="Konum" className="flex flex-wrap items-center gap-2 text-lg">
+            <button
+              type="button"
+              onClick={crumbs[crumbs.length - 2].onClick}
+              className="mr-2 inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-base font-medium text-slate-700 shadow-sm ring-1 ring-slate-200 hover:bg-slate-50"
+            >
+              <ArrowLeft size={18} />
+              Geri
+            </button>
             {crumbs.map((crumb, index) => {
               const last = index === crumbs.length - 1;
               return (
@@ -965,38 +690,44 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
                 </span>
               );
             })}
-          </nav>
+          </nav>}
 
-          <Headline place={`${placeName}${typeText}`} period={periodText} metrics={placeTotals} />
-          <NumberTiles metrics={placeTotals} />
-          <OwnershipBreakdown metrics={ownershipBreakdown} selected={ownershipFilter} onSelect={setOwnershipFilter} />
+          <RevenueHero
+            place={placeName}
+            period={periodText}
+            amount={placeTotals.amount}
+            sales={placeTotals.sales}
+            trend={revenue.trend}
+            bestMonth={revenue.bestMonth}
+            months={revenue.months}
+            chartTitle={preset === 'year' ? 'Aylık ciro' : '12 aylık ciro'}
+          />
 
-          {placeCards.length > 0 && (
-            <section>
-              <h2 className="mb-3 text-xl font-bold text-slate-800">{nextLevelName}</h2>
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                {placeCards.map(([name, metrics]) => (
-                  <SummaryCard
-                    key={name}
-                    title={name}
-                    amount={metrics.amount}
-                    maxAmount={maxPlaceAmount}
-                    lines={[
-                      ownershipFilter === 'all' && metrics.sharedSales > 0
-                        ? salesSplitText(metrics.sales, metrics.sharedSales)
-                        : `${metrics.sales} ${ownershipFilter === 'HISSELI' ? 'hisse' : 'arsa'} satıldı`,
-                      `Toplam ${metrics.lands} ${ownershipFilter === 'HISSELI' ? 'hisse' : 'arsa'}, ${metrics.available} tanesi boşta`,
-                    ]}
-                    onClick={() => openPlace(name)}
-                  />
-                ))}
-              </div>
-            </section>
+          <div className="grid gap-5 lg:grid-cols-2">
+            <SalesFunnel
+              period={periodText}
+              reservations={placeTotals.reservations}
+              deposits={placeTotals.deposits}
+              sales={placeTotals.sales}
+            />
+            <PortfolioNow
+              counts={countStatuses(placeEvents)}
+              standalone={ownershipFilter === 'HISSELI' ? 0 : ownershipTotals.MUSTAKIL.lands}
+              shared={ownershipFilter === 'MUSTAKIL' ? 0 : ownershipTotals.HISSELI.lands}
+            />
+          </div>
+
+          {level !== 'land' && (
+            <PlaceOverview
+              title={nextLevelName}
+              columnLabel={level === 'region' ? 'Bölge' : level === 'il' ? 'İl' : 'İlçe'}
+              rows={placeRows}
+              showMap={level === 'region'}
+              onOpen={openPlace}
+            />
           )}
 
-          {ownershipFilter !== 'MUSTAKIL' && sharedParcels.length > 0 && (
-            <SharedParcelList parcels={sharedParcels} onOpen={openLand} />
-          )}
+          <OwnershipShare standalone={ownershipTotals.MUSTAKIL} shared={ownershipTotals.HISSELI} />
 
           {cityFilter && (
             <LandList
@@ -1004,102 +735,43 @@ export default function ReportsPage({ tab }: { tab: ReportTab }) {
               rows={placeLandRows}
               status={statusFilter}
               onStatusChange={setStatusFilter}
-              onOpen={openLand}
+              onOpen={landId => openLand(landId)}
             />
           )}
         </>
       )}
 
-      {tab === 'personnel' && !person && (
+      {tab === 'personnel' && (
         <>
-          <Headline place={`Tüm kişiler${typeText}`} period={periodText} metrics={peopleTotals} />
-          <NumberTiles metrics={peopleTotals} />
-          <section>
-            <h2 className="mb-3 text-xl font-bold text-slate-800">Kim ne kadar sattı?</h2>
-            {leaderboardQuery.isLoading && <p className="text-slate-500">Yükleniyor...</p>}
-            {leaderboardQuery.isError && <p role="alert" className="text-red-600">Kişi bilgileri yüklenemedi.</p>}
-            {leaderboardQuery.data && people.length === 0 && (
-              <p className={`${CARD} p-6 text-slate-500`}>Bu dönemde kimse işlem yapmadı.</p>
-            )}
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-              {people.map((row, index) => (
-                <SummaryCard
-                  key={row.username}
-                  title={displayName(row.username)}
-                  badge={
-                    <span
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base font-bold ${
-                        RANK_BADGES[index] ?? 'bg-blue-50 text-blue-700'
-                      }`}
-                    >
-                      {index + 1}.
-                    </span>
-                  }
-                  amount={row.amount}
-                  maxAmount={maxPersonAmount}
-                  lines={[
-                    ownershipFilter === 'all' && row.sharedSales > 0
-                      ? `${row.sales} satış: ${row.sales - row.sharedSales} müstakil, ${row.sharedSales} hisse`
-                      : `${row.sales} ${ownershipFilter === 'HISSELI' ? 'hisse' : 'arsa'} sattı`,
-                    `${row.deposits} kapora aldı, ${row.reservations} arsa ayırttı`,
-                  ]}
-                  onClick={() => updateParams({ kisi: row.username, durum: null })}
+          {(leaderboardQuery.isError || allTimeQuery.isError) && <p role="alert" className="text-red-600">Kişi bilgileri yüklenemedi.</p>}
+          {(leaderboardQuery.isLoading || allTimeQuery.isLoading) && <p className="text-slate-500">Yükleniyor...</p>}
+          {leaderboardQuery.data && allTimeQuery.data && (
+            person ? (
+              <>
+                <PersonDetail
+                  key={person.username}
+                  person={person}
+                  people={people}
+                  period={periodText}
+                  onBack={() => updateParams({ kisi: null, durum: null })}
+                  onOpenLand={openLand}
                 />
-              ))}
-            </div>
-            {idlePeople.length > 0 && (
-              <p className="mt-4 text-sm text-slate-500">
-                Bu dönemde işlem yapmayanlar: {idlePeople.map(displayName).join(', ')}
-              </p>
-            )}
-          </section>
-        </>
-      )}
-
-      {tab === 'personnel' && person && (
-        <>
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => updateParams({ kisi: null, durum: null })}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-base font-medium text-slate-700 shadow-sm ring-1 ring-slate-200 hover:bg-slate-50"
-            >
-              <ArrowLeft size={18} />
-              Tüm kişiler
-            </button>
-            <span
-              className={`flex h-12 w-12 items-center justify-center rounded-full text-lg font-bold ${
-                RANK_BADGES[personRank] ?? 'bg-blue-50 text-blue-700'
-              }`}
-              title="Satış sıralaması"
-            >
-              {personRank >= 0 ? `${personRank + 1}.` : '—'}
-            </span>
-            <div>
-              <p className="text-2xl font-bold text-slate-900">{displayName(person.username)}</p>
-              {personRank >= 0 && (
-                <p className="text-sm text-slate-500">{people.length} kişi arasında {personRank + 1}. sırada</p>
-              )}
-            </div>
-          </div>
-
-          <Headline place={`${displayName(person.username)}${typeText}`} period={periodText} metrics={person} />
-          <NumberTiles metrics={person} />
-          {person.reservations > 0 && (
-            <p className={`${CARD} p-5 text-lg text-slate-700`}>
-              Ayırttığı her 10 arsadan yaklaşık{' '}
-              <span className="font-bold text-slate-900">{Math.min(10, Math.round((person.sales / person.reservations) * 10))}</span> tanesi
-              satışa dönüştü.
-            </p>
+                <LandList
+                  title={`${person.label} – ilgilendiği arsalar`}
+                  rows={personLandRows}
+                  status={statusFilter}
+                  onStatusChange={setStatusFilter}
+                  onOpen={landId => openLand(landId)}
+                />
+              </>
+            ) : (
+              <PeopleOverview
+                people={people}
+                period={periodText}
+                onOpen={username => updateParams({ kisi: username, durum: null })}
+              />
+            )
           )}
-
-          <LandList
-            title={`${displayName(person.username)} – ilgilendiği arsalar`}
-            rows={personLandRows}
-            status={statusFilter}
-            onStatusChange={setStatusFilter}
-            onOpen={openLand}
-          />
         </>
       )}
     </div>

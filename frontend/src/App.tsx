@@ -15,6 +15,7 @@ import AuditLogPage from './components/AuditLogPage';
 import ActivityCalendarPage from './components/ActivityCalendarPage';
 import DashboardPage from './components/DashboardPage';
 import ReportsPage from './components/ReportsPage';
+import FollowUpPage from './components/FollowUpPage';
 import CustomersPage from './components/CustomersPage';
 import CustomerDetailPage from './components/CustomerDetailPage';
 import LandDetailsPage from './components/LandDetailsPage';
@@ -82,6 +83,7 @@ function App() {
               <Route path="/reports" element={<Navigate to="/reports/region" replace />} />
               <Route path="/reports/region" element={<ReportsPage tab="region" />} />
               <Route path="/reports/person" element={<ReportsPage tab="personnel" />} />
+              <Route path="/follow-up" element={<FollowUpPage />} />
               <Route path="/activity-calendar" element={<ActivityCalendarPage />} />
               <Route path="/customers" element={<CustomersPage isAdmin={user.role === 'admin'} />} />
               <Route path="/customers/:customerId" element={<CustomerDetailPage isAdmin={user.role === 'admin'} />} />

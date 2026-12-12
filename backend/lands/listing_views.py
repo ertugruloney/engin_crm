@@ -7,10 +7,9 @@ from rest_framework.response import Response
 
 from .audit import record_user_action
 
-from .auth_views import is_call_center
+from .auth_views import is_call_center, representative_visible_lands
 from .customers import land_label
 from .listing import ListingError, generate_listing_text
-from .models import Land
 
 
 class IsCallCenter(BasePermission):
@@ -24,7 +23,7 @@ class IsCallCenter(BasePermission):
 @permission_classes([IsCallCenter])
 def generate_land_listing(request, land_id):
     """Çağrı merkezi: arsanın bilgilerinden Claude ile ilan metni üretir ve arsaya kaydeder."""
-    land = get_object_or_404(Land, pk=land_id)
+    land = get_object_or_404(representative_visible_lands(request.user), pk=land_id)
     # TKGM bilgisi (alan, nitelik, mevki, konum) yoksa ilandan önce çekilir; bulunamazsa ilan yine yazılır.
     if not land.tkgm_synced_at:
         from . import tkgm
@@ -54,7 +53,7 @@ class ImarDetailSerializer(serializers.Serializer):
 @permission_classes([IsCallCenter])
 def update_listing_imar_detail(request, land_id):
     """Çağrı merkezi: belgeden imar detayını arsaya kaydeder (ilanda imar satırı için kullanılır)."""
-    land = get_object_or_404(Land, pk=land_id)
+    land = get_object_or_404(representative_visible_lands(request.user), pk=land_id)
     serializer = ImarDetailSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     old = land.listing_imar_detail

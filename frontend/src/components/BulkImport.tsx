@@ -7,6 +7,7 @@ import { bulkCreateLands, getLands } from '../api';
 import { ownershipLabels, statusLabels } from '../types';
 import type { Land, LandStatus, OwnershipType } from '../types';
 import { useNavigate } from 'react-router-dom';
+import { parseMoneyInput } from '../moneyInput';
 
 type NewLand = Omit<Land, 'id' | 'title_deed_image'>;
 
@@ -30,11 +31,8 @@ const normalizeLandPart = (value: string) =>
 const normalizeSalePrice = (value: unknown): string | null => {
   if (value === '' || value === null || value === undefined) return null;
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : null;
-  const raw = String(value).trim().replace(/[^\d,.-]/g, '');
-  const normalized = raw.includes(',')
-    ? raw.replace(/\./g, '').replace(',', '.')
-    : raw;
-  return normalized && Number.isFinite(Number(normalized)) ? normalized : null;
+  // "1.500.000,-" ve "250.000 TL." gibi yazımların sonundaki işaretler atılır.
+  return parseMoneyInput(String(value).replace(/[^\d,.-]/g, '').replace(/[,.-]+$/, ''));
 };
 
 // Hisseli parsellerde aynı ada/parsel birden çok satırda olur; hisse no ile ayrılır.
@@ -129,7 +127,7 @@ const downloadTemplate = () => {
     ['Durum', 'Evet', 'Satışa Uygun, Rezerv, Kapora Alındı veya Tapu (boşsa Satışa Uygun)'],
     ['Tapu Tipi', 'Hayır', 'Müstakil veya Hisseli (boşsa Hisse No varsa Hisseli, yoksa Müstakil)'],
     ['Hisse No', 'Hisseli ise', 'Her hisse ayrı satır; aynı ada/parselde her numara bir kez (ör. 1, 2 ya da 1/10)'],
-    ['Satış Bedeli', 'Tapu ise', 'TL, sıfırdan büyük (ör. 1500000 veya 1.500.000,00)'],
+    ['Satış Bedeli', 'Tapu ise', 'TL, sıfırdan büyük (ör. 1500000, 1.500.000 veya 1.500.000,00)'],
     ['Not', 'Hayır', 'Serbest metin'],
     ['Enlem / Boylam', 'Hayır', 'Ondalık koordinat (ör. 41.0731 / 28.2465); ikisi birlikte girilmeli'],
     ['Parsel Sorgu Linki', 'Hayır', 'TKGM parsel sorgu bağlantısı'],
@@ -198,13 +196,17 @@ export default function BulkImport({
 
         const invalidStatuses: string[] = [];
         const invalidSalePrices: string[] = [];
+        const unreadableSalePrices: string[] = [];
         const invalidOwnership: string[] = [];
         const parsedData: NewLand[] = rawData.map((row, index) => {
           const rawStatus = getCell(row, 'Durum', 'Status');
           const status = normalizeLandStatus(rawStatus);
           if (!status) invalidStatuses.push(`${index + 2}. satır: ${String(rawStatus)}`);
-          const salePrice = normalizeSalePrice(getCell(row, 'Satış Bedeli', 'Sale Price'));
-          if (status === 'TAPU' && (!salePrice || Number(salePrice) <= 0)) {
+          const rawSalePrice = getCell(row, 'Satış Bedeli', 'Sale Price');
+          const salePrice = normalizeSalePrice(rawSalePrice);
+          if (salePrice === null && /\d/.test(String(rawSalePrice))) {
+            unreadableSalePrices.push(`${index + 2}. satır: ${String(rawSalePrice)}`);
+          } else if (status === 'TAPU' && (!salePrice || Number(salePrice) <= 0)) {
             invalidSalePrices.push(`${index + 2}. satır`);
           }
           const hisseNo = String(getCell(row, 'Hisse No', 'Hisse', 'Hisse Numarası', 'Pay No')).trim();
@@ -249,6 +251,9 @@ export default function BulkImport({
         } else if (invalidOwnership.length > 0) {
           setData([]);
           setError(`Tapu tipi / hisse no hatalı satırlar var: ${invalidOwnership.join('; ')}. Tapu Tipi için Müstakil veya Hisseli yazın; hisseli satırlarda Hisse No zorunludur.`);
+        } else if (unreadableSalePrices.length > 0) {
+          setData([]);
+          setError(`Satış Bedeli okunamayan satırlar var: ${unreadableSalePrices.join('; ')}. 1500000, 1.500.000 ya da 1.500.000,50 biçiminde yazın.`);
         } else if (invalidSalePrices.length > 0) {
           setData([]);
           setError(`Tapu durumundaki arsalar için sıfırdan büyük Satış Bedeli girilmelidir: ${invalidSalePrices.join(', ')}.`);

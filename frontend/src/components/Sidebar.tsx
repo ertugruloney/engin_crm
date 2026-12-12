@@ -1,8 +1,11 @@
 import { motion } from 'framer-motion';
-import { BarChart3, Briefcase, Calendar, Contact, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Home, List, Map, MapPin, Settings, UploadCloud, UserRound, Users } from 'lucide-react';
-import { useState } from 'react';
+import { BarChart3, BellRing, Briefcase, Calendar, Contact, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Home, List, Map, MapPin, Settings, UploadCloud, UserRound, Users } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
+import { getLands } from '../api';
 import type { UserRole } from '../api';
+import { countLate } from '../followUp';
 import logo from '../assets/formlogo.png';
 
 interface SidebarProps {
@@ -45,7 +48,7 @@ function Skyline() {
   );
 }
 
-type MenuLink = { icon: typeof Home; label: string; path: string };
+type MenuLink = { icon: typeof Home; label: string; path: string; badge?: number };
 type MenuGroup = { icon: typeof Home; label: string; children: MenuLink[] };
 type MenuItem = MenuLink | MenuGroup;
 
@@ -71,6 +74,9 @@ export default function Sidebar({ role, mobileOpen, onMobileClose }: SidebarProp
     if (REPORT_LINKS.some(link => link.path === location.pathname)) initial.add('Raporlar');
     return initial;
   });
+  // Takip yanındaki sayı: süresi dolan rezerv ve kaporalar.
+  const { data: lands } = useQuery({ queryKey: ['lands'], queryFn: getLands, enabled: role === 'admin' });
+  const lateCount = useMemo(() => countLate(lands ?? [], new Date()), [lands]);
   const toggleGroup = (label: string) =>
     setOpenGroups(current => {
       const next = new Set(current);
@@ -83,6 +89,7 @@ export default function Sidebar({ role, mobileOpen, onMobileClose }: SidebarProp
     { icon: Home, label: 'Ana Sayfa', path: '/' },
     { icon: Briefcase, label: 'Satış Yönetimi', children: SALES_LINKS },
     CUSTOMERS_LINK,
+    { icon: BellRing, label: 'Takip', path: '/follow-up', badge: lateCount },
     { icon: BarChart3, label: 'Raporlar', children: REPORT_LINKS },
     { icon: Users, label: 'Kullanıcı Yönetimi', path: '/users' },
     { icon: ClipboardList, label: 'Denetim Kayıtları', path: '/audit-logs' },
@@ -103,18 +110,31 @@ export default function Sidebar({ role, mobileOpen, onMobileClose }: SidebarProp
         : 'text-slate-300 hover:bg-white/10 hover:text-white'
     }`;
 
-  const renderLink = (item: MenuLink, nested = false) => (
+  const renderLink = (item: MenuLink, nested = false) => {
+    const isActive = location.pathname === item.path || (item.path !== '/' && location.pathname.startsWith(`${item.path}/`));
+    return (
     <Link
       key={item.path}
       to={item.path}
       onClick={onMobileClose}
       title={collapsed ? item.label : undefined}
-      className={`${linkClass(location.pathname === item.path || (item.path !== '/' && location.pathname.startsWith(`${item.path}/`)))} ${nested && !collapsed ? 'pl-10' : ''}`}
+      className={`relative ${linkClass(isActive)} ${nested && !collapsed ? 'pl-10' : ''}`}
     >
       <item.icon size={nested ? 16 : 18} className="shrink-0" />
       {!collapsed && <span className="ml-3 truncate">{item.label}</span>}
+      {Boolean(item.badge) && (
+        <span
+          title={`${item.badge} iş gecikti`}
+          className={`flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-bold ${
+            isActive ? 'bg-white text-red-600' : 'bg-red-600 text-white'
+          } ${collapsed ? 'absolute right-0.5 top-0.5' : 'ml-auto'}`}
+        >
+          {item.badge}<span className="sr-only"> iş gecikti</span>
+        </span>
+      )}
     </Link>
-  );
+    );
+  };
 
   return (
     <>

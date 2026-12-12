@@ -23,7 +23,7 @@ const errorText = async (error: unknown) => {
 
 /**
  * Yönetici ana ekranında seçili dönemin satış özetini PowerPoint ya da PDF olarak indirir.
- * İçerik: genel bakış, bölgeler, iller, müstakil/hisseli, hisseli parseller, temsilciler, iptal nedenleri.
+ * İçerik: genel bakış, bölgeler, iller, temsilciler, iptal nedenleri.
  */
 export default function PresentationReportButton({
   dateFrom,

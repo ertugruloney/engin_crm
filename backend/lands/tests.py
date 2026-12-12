@@ -544,6 +544,37 @@ class LandReservationTests(APITestCase):
             target_id=str(created_user.pk),
         ).exists())
 
+    def test_admin_deletes_user_and_history_is_kept(self):
+        self.client.force_authenticate(user=self.admin)
+        created = self.client.post('/api/users/', {
+            'username': 'leaving-user', 'password': 'leaving-pass-123',
+        }, format='json')
+        user = User.objects.get(pk=created.data['id'])
+        url = f'/api/users/{user.pk}/'
+        session_client = APIClient()
+        session_client.force_login(user)
+        self.assertEqual(session_client.get('/api/auth/me/').status_code, 200)
+        self.assertEqual(session_client.delete(url).status_code, 403)
+
+        self.assertEqual(self.client.delete(url).status_code, 204)
+
+        self.assertNotIn('leaving-user', [item['username'] for item in self.client.get('/api/users/').data])
+        self.assertEqual(session_client.get('/api/auth/me/').status_code, 401)
+        self.assertFalse(APIClient().login(username='leaving-user', password='leaving-pass-123'))
+        self.assertTrue(AuditLog.objects.filter(action='user.deleted', target_id=str(user.pk)).exists())
+        self.assertTrue(user.related_notifications.exists())
+        self.assertEqual(self.client.delete(url).status_code, 404)
+        recreated = self.client.post('/api/users/', {
+            'username': 'leaving-user', 'password': 'leaving-pass-123',
+        }, format='json')
+        self.assertEqual(recreated.status_code, 400)
+
+    def test_admin_account_cannot_be_deleted(self):
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.delete(f'/api/users/{self.admin.pk}/').status_code, 404)
+        self.admin.refresh_from_db()
+        self.assertTrue(self.admin.is_active)
+
     def test_sales_support_role_has_sales_representative_permissions_and_own_identity(self):
         response = self.client.post('/api/users/', {
             'username': 'sales-support',
@@ -2059,17 +2090,15 @@ class PresentationReportTests(APITestCase):
         Land.objects.create(il='Muğla', ilce='Bodrum', mahalle='Merkez', ada='5', parsel='7', ownership_type='HISSELI', hisse_no='2')
         self.url = '/api/reports/presentation/'
 
-    def test_summary_counts_sales_regions_and_shares(self):
+    def test_summary_counts_sales_and_regions(self):
         from .report_summary import build_report_summary
 
         summary = build_report_summary()
         self.assertEqual(summary['totals']['sales'], 2)
         self.assertEqual(summary['totals']['amount'], Decimal('1250000'))
-        self.assertEqual(summary['totals']['shared_sales'], 1)
         self.assertEqual({row['name']: row['sales'] for row in summary['regions']}, {'Marmara': 1, 'Ege': 1})
-        self.assertEqual(summary['shared_parcel_count'], 1)
-        self.assertEqual(summary['shared_parcels'][0]['counts']['TAPU'], 1)
-        self.assertEqual(summary['shared_parcels'][0]['total'], 2)
+        # Hisseler de birer arsa olarak toplama girer; raporda ayrı kırılım yoktur.
+        self.assertEqual(summary['totals']['lands'], 3)
 
     def test_admin_downloads_pptx_and_pdf(self):
         pptx = self.client.get(self.url, {'type': 'pptx', 'date_from': '2020-01-01', 'period_label': 'Bu Yıl'})
@@ -2163,8 +2192,24 @@ class CallCenterRoleTests(APITestCase):
         self.assertTrue(settings.data['read_only'])
         lands = self.client.get('/api/representative/lands/')
         self.assertEqual(lands.status_code, 200)
-        self.assertEqual(len(lands.data), 2)
         self.assertTrue(all(not land['can_take_deposit'] for land in lands.data))
+
+    def test_call_center_sees_only_available_lands(self):
+        for index, land_status in enumerate(('KAPORA_ALINDI', 'TAPU')):
+            Land.objects.create(il='İstanbul', ilce='Silivri', mahalle='Çanta', ada='2', parsel=str(index), status=land_status)
+        lands = self.client.get('/api/representative/lands/')
+        self.assertEqual([land['id'] for land in lands.data], [self.land.pk])
+        # Adresi bilse de satışa uygun olmayan arsada işlem yapamaz.
+        self.assertEqual(self.client.post(f'/api/representative/lands/{self.reserved.pk}/tkgm-sync/', {}, format='json').status_code, 404)
+        self.assertEqual(self.client.post(f'/api/lands/{self.reserved.pk}/listing/', {}, format='json').status_code, 404)
+        self.assertEqual(
+            self.client.patch(f'/api/lands/{self.reserved.pk}/listing/imar/', {'listing_imar_detail': 'x'}, format='json').status_code, 404,
+        )
+        # Satış temsilcisi bütün arsaları görmeye devam eder.
+        seller = User.objects.create_user(username='cc-satis', password='pass12345')
+        seller.groups.add(Group.objects.get_or_create(name=VIEWER_GROUP)[0])
+        self.client.force_authenticate(user=seller)
+        self.assertEqual(len(self.client.get('/api/representative/lands/').data), 4)
 
     def test_call_center_cannot_act(self):
         reserve = self.client.post(

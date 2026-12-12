@@ -70,6 +70,12 @@ def user_role(user):
     return 'sales_representative'
 
 
+def representative_visible_lands(user):
+    """Temsilci ekranında görülen arsalar; çağrı merkezi yalnızca satışa uygun (boş) arsaları görür."""
+    lands = Land.objects.all()
+    return lands.filter(status='BOS') if is_call_center(user) else lands
+
+
 class IsSalesRepresentative(BasePermission):
     def has_permission(self, request, view):
         return request.user.is_authenticated and not request.user.is_staff and is_sales_representative(request.user)
@@ -163,7 +169,11 @@ class ViewerUserCreateSerializer(serializers.Serializer):
     def validate_username(self, value):
         from django.contrib.auth import get_user_model
 
-        if get_user_model().objects.filter(username__iexact=value).exists():
+        existing = get_user_model().objects.filter(username__iexact=value).first()
+        if existing is not None and not existing.is_active:
+            # Raporlar kullanıcı adına göre tutulur; aynı ad verilirse eski satışlar yeni kişiye yazılırdı.
+            raise serializers.ValidationError('Bu kullanıcı adı silinmiş bir hesaba ait. Farklı bir ad seçin.')
+        if existing is not None:
             raise serializers.ValidationError('Bu kullanıcı adı zaten kullanılıyor.')
         return value
 
@@ -194,6 +204,7 @@ def users_view(request):
     if request.method == 'GET':
         users = get_user_model().objects.filter(
             groups__name__in=APP_ROLE_GROUPS,
+            is_active=True,
         ).distinct().order_by('username')
         return Response([user_payload(user) for user in users])
 
@@ -216,6 +227,35 @@ def users_view(request):
         context={'username': user.get_username()},
     )
     return Response(user_payload(user), status=status.HTTP_201_CREATED)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAdminUser])
+def delete_user(request, user_id):
+    """Satış ekibi hesabını siler: hesap listeden kalkar, açık oturumları düşer ve bir daha giriş yapamaz.
+
+    Kayıt veritabanında pasif kalır; müşteri kayıtlarındaki temsilci adı, raporlar ve bildirimler korunur.
+    """
+    with transaction.atomic():
+        user = get_object_or_404(
+            get_user_model().objects.select_for_update(),
+            pk=user_id,
+            is_active=True,
+            is_staff=False,
+            is_superuser=False,
+            pk__in=get_user_model().objects.filter(groups__name__in=APP_ROLE_GROUPS).values('pk'),
+        )
+        role = user_role(user)
+        user.is_active = False
+        user.save(update_fields=['is_active'])
+        record_admin_action(
+            request,
+            'user.deleted',
+            role,
+            user.pk,
+            {'username': user.get_username(), 'role': role},
+        )
+    return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class AuditLogSerializer(serializers.ModelSerializer):
@@ -547,7 +587,7 @@ def representative_settings(request):
 @api_view(['GET'])
 @permission_classes([IsSalesRepresentative])
 def representative_lands(request):
-    lands = Land.objects.all().order_by('il', 'ilce', 'mahalle', 'ada', 'parsel', 'hisse_no')
+    lands = representative_visible_lands(request.user).order_by('il', 'ilce', 'mahalle', 'ada', 'parsel', 'hisse_no')
     serializer = RepresentativeLandSerializer(
         lands,
         many=True,
@@ -743,7 +783,7 @@ def representative_tkgm_sync(request, land_id):
     from . import tkgm
     from .tkgm_sync import ParcelNotFound, sync_land_from_tkgm
 
-    land = get_object_or_404(Land, pk=land_id)
+    land = get_object_or_404(representative_visible_lands(request.user), pk=land_id)
     mahalle_id = request.data.get('mahalle_id')
     if mahalle_id not in (None, '') and not str(mahalle_id).isdigit():
         return Response({'detail': 'Geçersiz mahalle numarası.'}, status=status.HTTP_400_BAD_REQUEST)
